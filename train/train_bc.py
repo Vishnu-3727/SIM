@@ -8,6 +8,23 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+QUAT_SLICES = (slice(3, 7), slice(10, 14))
+
+
+def quat_refs(tg):  # tg: float tensor [N, H, 20]
+    refs = []
+    for s in QUAT_SLICES:
+        q = tg[:, 0, s].double()
+        refs.append(torch.linalg.eigh(q.T @ q).eigenvectors[:, -1].float())
+    return refs
+
+
+def canon_quats(tg, refs):  # in place, every horizon step
+    for s, r in zip(QUAT_SLICES, refs):
+        q = tg[..., s]
+        sign = torch.where((q * r.to(q.device)).sum(-1, keepdim=True) < 0, -1.0, 1.0)
+        tg[..., s] = q * sign
+
 
 def make_cnn():
     layers = []
@@ -43,7 +60,7 @@ class BCPolicy(nn.Module):
         return self.head(torch.cat(feats, dim=-1)).view(-1, self.horizon, 20)
 
 
-def load_episodes(cache_dir: str, val_frac: float, horizon: int, data_dev: torch.device):
+def load_episodes(cache_dir: str, val_frac: float, horizon: int, data_dev: torch.device, quat_canon: bool = True):
     files = sorted(Path(cache_dir).expanduser().glob("*.npz"))
     n_val = math.ceil(val_frac * len(files))
     n_tr = len(files) - n_val
@@ -83,6 +100,11 @@ def load_episodes(cache_dir: str, val_frac: float, horizon: int, data_dev: torch
     tr = pack(files[:n_tr])
     va = pack(files[n_tr:])
     print(f"loaded train={len(tr[3])} val={len(va[3])} frames from {len(files)} files on {data_dev}")
+    if quat_canon:
+        refs = quat_refs(tr[4])
+        canon_quats(tr[4], refs)
+        canon_quats(va[4], refs)
+        print(f"quat refs: {[r.tolist() for r in refs]}")
     s_mean = tr[3].mean(dim=0, keepdim=True)
     s_std = tr[3].std(dim=0, keepdim=True).clamp(min=1e-3)
     a_mean = tr[4].mean(dim=(0, 1), keepdim=True)
@@ -90,6 +112,8 @@ def load_episodes(cache_dir: str, val_frac: float, horizon: int, data_dev: torch
     tr = (*tr[:3], (tr[3] - s_mean) / s_std, (tr[4] - a_mean) / a_std)
     va = (*va[:3], (va[3] - s_mean) / s_std, (va[4] - a_mean) / a_std)
     stats = {"state_mean": s_mean.cpu(), "state_std": s_std.cpu(), "act_mean": a_mean.cpu(), "act_std": a_std.cpu()}
+    if quat_canon:
+        stats["quat_refs"] = torch.stack(refs).cpu()
     return tr, va, stats
 
 
@@ -124,6 +148,7 @@ def main():
     p.add_argument("--out", default="~/ecm_data/ckpt/bc.pt")
     p.add_argument("--val_frac", type=float, default=0.1)
     p.add_argument("--data_device", choices=["cuda", "cpu"], default="cuda")
+    p.add_argument("--no_quat_canon", action="store_true")
     args = p.parse_args()
 
     dev = torch.device("cuda")
@@ -133,7 +158,7 @@ def main():
 
     out_path = Path(args.out).expanduser()
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    tr, va, stats = load_episodes(args.cache, args.val_frac, args.horizon, data_dev)
+    tr, va, stats = load_episodes(args.cache, args.val_frac, args.horizon, data_dev, quat_canon=not args.no_quat_canon)
     n_train = len(tr[3])
     val_idx = torch.from_numpy(np.linspace(0, len(va[3]) - 1, min(len(va[3]), 8192), dtype=np.int64)).to(data_dev)
 

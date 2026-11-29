@@ -19,7 +19,7 @@ cp .env.example .env            # set WORKDIR to a disk with >= 100 GB free
 ./scripts/00_check_pc.sh        # read-only audit; fix every [FAIL]
 ./scripts/01_install_prereqs.sh --dry-run   # then without --dry-run; log out/in afterwards
 ./scripts/02_fetch_evaluator_image.sh       # ~15 GB download, sha256-verified, loads ~53 GB image
-./scripts/03_build_policy_image.sh          # builds ecm27-bc:v1 from ./policy (offline smoke test included)
+./scripts/03_build_policy_image.sh          # builds ecm27-bc:v2 from ./policy (offline smoke test included)
 ./scripts/04_run_eval.sh                    # simulator + policy; Ctrl+C to stop; results in $WORKDIR/eval_result
 ```
 
@@ -27,7 +27,7 @@ cp .env.example .env            # set WORKDIR to a disk with >= 100 GB free
 ```
 scripts/   00 check · 01 install prereqs · 02 fetch evaluator image · 03 build policy image · 04 run
 config/    chamber_server.json  (evaluator scene/device/num_envs — edit here)
-policy/    Dockerfile, policy_bc.py (gRPC client), bc_model.py, model.pt (v1 weights, 4 MB)
+policy/    Dockerfile, policy_bc.py (gRPC client), bc_model.py, model.pt (v2 weights, 4 MB)
 train/     prep_cache.py, train_bc.py, ecm_dataset.py, ecm_data.py (chunked dataset downloader), manifest.json
 tools/     mock_eval.py  (fake evaluator for testing a policy image WITHOUT the simulator)
 .env.example   every tunable, with defaults
@@ -42,8 +42,8 @@ tools/     mock_eval.py  (fake evaluator for testing a policy image WITHOUT the 
 - **Known issue:** the only public evaluator image (`1fd0e3ea9`) is older than the gRPC interface our policy uses.
   `04` detects this and overlays the newer official code into the simulator container — a workaround, untested
   until the image is loaded on the PC. If `04` fails at startup, send `$WORKDIR/eval_result/simulator.log` back.
-- The v1 policy (30 min on all 373 episodes, every 24th frame) is a baseline, not a tuned competition policy. It has never
-  run in the real simulator; held-out step-0 action error is 0.057 (v0: 0.084, predict-the-mean: 0.191).
+- The v2 policy (30 min on all 373 episodes, every 24th frame, quaternion-sign fix) is a baseline, not a tuned competition
+  policy. It has never run in the real simulator; held-out step-0 action error 0.043 (v1 0.053, v0 0.078, predict-the-mean 0.177).
 
 Deadline: **2026-12-30 12:00 Singapore time** · max 5 submissions · official repo:
 https://github.com/rocochallenge/ecm2027_sim_track (pinned commit in `.env.example`).

@@ -7,7 +7,7 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from train_bc import BCPolicy
+from train_bc import BCPolicy, QUAT_SLICES
 
 
 def select_episodes(cache_dir: str, episodes, exclude_dirs, last_frac: float):
@@ -44,6 +44,16 @@ def make_targets(acts, idxs, horizon: int) -> torch.Tensor:
     return torch.from_numpy(np.concatenate(parts, axis=0))
 
 
+def abs_err_quat_inv(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    err = (pred - target).abs()
+    for s in QUAT_SLICES:
+        e_neg = err[..., s]
+        e_pos = (pred[..., s] + target[..., s]).abs()
+        use_pos = e_pos.sum(dim=-1, keepdim=True) < e_neg.sum(dim=-1, keepdim=True)
+        err[..., s] = torch.where(use_pos, e_pos, e_neg)
+    return err
+
+
 def summarize(s0: float, sa: float, sl: float, sr: float, sg: float, sb: float, n: int, h: int):
     return s0 / (n * 20), sa / (n * h * 20), sl / (n * 7), sr / (n * 7), sg / (n * 2), sb / (n * 4)
 
@@ -64,7 +74,7 @@ def eval_ckpt(ckpt, fp, lh, rh, st, tg, bs: int, dev: torch.device):
         j = min(i + bs, n)
         b_st = (st[i:j].to(dev) - s_mean) / s_std
         pred = model(fp[i:j].to(dev), lh[i:j].to(dev), rh[i:j].to(dev), b_st, aug=False) * a_std + a_mean
-        err = (pred - tg[i:j].to(dev)).abs()
+        err = abs_err_quat_inv(pred, tg[i:j].to(dev))
         err0 = err[:, 0, :]
         sa += err.sum().item()
         s0 += err0.sum().item()
@@ -77,7 +87,7 @@ def eval_ckpt(ckpt, fp, lh, rh, st, tg, bs: int, dev: torch.device):
 
 def eval_mean_baseline(acts, tg: torch.Tensor):
     mean_act = torch.from_numpy(np.concatenate(acts, axis=0).mean(axis=0))
-    err = (mean_act[None, None, :] - tg).abs()
+    err = abs_err_quat_inv(mean_act[None, None, :], tg)
     err0 = err[:, 0, :]
     return summarize(
         err0.sum().item(), err.sum().item(),
@@ -116,6 +126,7 @@ def main():
     rows.append(("mean-action", *eval_mean_baseline(acts, targets[first_h])))
 
     print(f"Evaluated {len(ep_files)} episodes, {len(st)} frames (device={dev})")
+    print("quaternion dims scored sign-invariantly (q == -q)")
     w = max([len("name"), len("mean-action")] + [len(Path(c).name) for c in args.ckpt])
     hdr = f"{'name':<{w}} | {'step0_MAE':>9} | {'all_MAE':>9} | {'larm':>8} | {'rarm':>8} | {'grip':>8} | {'base':>8}"
     print(hdr)

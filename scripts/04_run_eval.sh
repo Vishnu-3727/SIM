@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 [ -f "$ROOT/.env" ] && set -a && . "$ROOT/.env" && set +a
 : "${EVAL_IMAGE:=robofinals:ecm2027-chamber-service-1fd0e3ea9}"
-: "${POLICY_IMAGE:=ecm27-bc:v1}"
+: "${POLICY_IMAGE:=ecm27-bc:v2}"
 : "${DOCKER_NET:=ecm-net}"
 : "${EVAL_PORT:=50000}"
 : "${EVAL_CPUSET:=0-7}"
