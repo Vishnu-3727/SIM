@@ -1,0 +1,9 @@
+.env
+sim-work/
+*.tar
+*.tar.gz
+eval_result/
+__pycache__/
+store/
+cache*/
+ckpt/

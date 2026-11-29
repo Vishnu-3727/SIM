@@ -1,0 +1,81 @@
+# Run guide — simulator + policy
+
+Prerequisite: [PC_SETUP.md](PC_SETUP.md) steps 1-6 done (both Docker images present).
+
+## 1. Start an evaluation
+```bash
+./scripts/04_run_eval.sh --dry-run     # prints every docker command first (recommended once)
+./scripts/04_run_eval.sh               # real run
+```
+What it does, in order:
+1. **Preflight** — Docker works; both images exist; the scene file named in `config/chamber_server.json` exists *inside*
+   the evaluator image; `DISPLAY` is set.
+2. Creates the docker network (`ecm-net`) and `$WORKDIR/eval_result/`; runs `xhost +local:docker` (reverted on exit) so the
+   container can draw on your X server.
+3. Starts the **simulator** container `ecm-simulator` (`--gpus all`, CPUs `EVAL_CPUSET`, X11 socket, config mounted read-only) running
+   `scripts/run_eval_env.sh --remote_protocol=grpc --eval_env_config … --ipc_host=0.0.0.0 --ipc_port=50000 --eval_record_dir …`.
+4. Waits up to 20 minutes for readiness (first start compiles shaders/loads assets — slow is normal).
+5. Starts our **policy** container `ecm-policy` on the same network with `ECM27_EVAL_ENDPOINT=ecm-simulator:50000`. It connects as a
+   gRPC client, receives observations, returns actions. This is exactly how the organisers run submitted images.
+6. **Stop with Ctrl+C.** The script stops/removes both containers, reverts xhost, and saves `simulator.log`.
+
+Flags: `--keep` (leave containers for inspection) · `--config FILE` · `--headless-xvfb` (wraps the simulator in `xvfb-run -a`; unvalidated).
+
+## 2. Results
+```
+$WORKDIR/eval_result/episodes/     per-episode records written by the evaluator (scores, recordings)
+$WORKDIR/eval_result/simulator.log evaluator output
+$WORKDIR/eval_result/policy.log    our policy's output
+```
+Scoring (organisers' rules): max **13 points** per episode — lid lift/stabilise 2, remove & store old part 2, pick up sponge & wipe five
+surfaces 6, install replacement 2, close lid 1; each point at most once, stages in order. Episode limit: 900 s of simulation time.
+
+## 3. Tuning the simulator (`config/chamber_server.json`)
+| Key | Default | Notes |
+|---|---|---|
+| `num_envs` | 1 | Parallel environments. The policy handles any N. Raise only if VRAM allows; protocol max is 27. |
+| `device` | `cpu` | The ECM example value. Try `cuda:0` if you want GPU physics — **unverified**; change one thing at a time. |
+| `seed` | 42 | |
+| `layout` | `/workspace/robofinals/.../scene04_1.usd` | Path *inside the image*; `04` checks it exists. Other scenes: `SceneWithBackgroud/scene04_1.usd`. |
+
+## 4. Test a policy WITHOUT the simulator (any machine, incl. the laptop)
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install grpcio==1.85.3 protobuf==7.36.2 numpy==2.3.1
+ECM_REPO=$WORKDIR/ecm2027_sim_track python tools/mock_eval.py --port 50000 --envs 4 &
+docker run --rm --network host -e ECM27_EVAL_ENDPOINT=127.0.0.1:50000 ecm27-bc:v0
+```
+The mock sends correctly shaped random observations and validates every action (size, finite, quaternion, range). It ends with
+`PASS`/`FAIL`. It proves the *interface*, not that the policy is any good.
+
+## 5. Replace the policy / train more
+- New weights: put `model.pt` in `policy/`, bump `POLICY_IMAGE` in `.env` (e.g. `ecm27-bc:v1`), run `03`, then `04`.
+- New architecture: keep `policy_bc.py`'s main loop unchanged; change `bc_model.py` + `LearnedPolicy`. Always output the **20-dim legacy
+  action** if trained on this dataset (never truncate to 19).
+- Training data (Hugging Face, 2.17 TB total, ~520 GB are duplicate copies): cut into chunks of <= 95 GB.
+  ```bash
+  python3 -m venv .venv-train && . .venv-train/bin/activate
+  pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu130
+  pip install numpy==2.3.1 pandas pyarrow av opencv-python-headless huggingface_hub
+  python train/ecm_data.py fetch p0-lerobot ~/ecm_data/store      # 13.4 GB, 373 episodes, training-ready
+  python train/prep_cache.py --root ~/ecm_data/store/Roco_ChamberTask_LeRobot_v30 --out ~/ecm_data/cache --episodes 72 --stride 8
+  python train/train_bc.py --cache ~/ecm_data/cache --minutes 15 --out ckpt/bc.pt
+  ```
+  `train/manifest.json` lists every chunk (`p0-lerobot`, `p1-evalimage-batch2`, `raw-b1-01…`, `tar-b3-01…`, `tar-b4-01…`).
+  On an 8 GB laptop GPU keep to <= ~45k cached frames; the PC/Kaggle can hold far more.
+  v0 result: best val loss 0.231 vs 0.395 for "predict the mean action"; overfits after ~5 min, so **more data, not more minutes**.
+
+## 6. Submitting to the organisers
+Per the README: a Linux amd64 image whose default entrypoint starts the client with no arguments; weights and deps inside; must run without
+internet. Export with `./scripts/03_build_policy_image.sh --save` (writes the `.tar` and prints its sha256) and use the official
+submission form. Limit: 5 submissions, deadline 2026-12-30 12:00 SGT. **Don't spend one on an unverified policy** — run it through step 1 first.
+
+## Unverified (read before trusting)
+- The evaluator image has never been loaded or run by us. Everything in `04` follows the ECM README and the image README, but the
+  readiness pattern (`listening|serving|ready|50000`) is a guess and is deliberately loose; the policy container waits for the server
+  anyway, so a false positive is harmless.
+- `device: cpu` with `--gpus all`, `--cpuset-cpus 0-7`, and X11 are copied from the image README's "verified configuration"; other
+  setups (headless, other GPUs, `cuda:0`) are untested.
+- The recorded dataset is 30 fps; the simulator control step is 0.02 s. The relationship is unknown and can break a policy that trains well.
+- The v0 policy uses only the first action of an 8-step prediction; no temporal smoothing.
+- The evaluator README states a full 900 s rollout and sustained stability were **not** established by its own packaging checks.
