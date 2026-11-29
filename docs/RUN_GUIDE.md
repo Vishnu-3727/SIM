@@ -34,6 +34,22 @@ $WORKDIR/eval_result/policy.log    our policy's output
 Scoring (organisers' rules): max **13 points** per episode — lid lift/stabilise 2, remove & store old part 2, pick up sponge & wipe five
 surfaces 6, install replacement 2, close lid 1; each point at most once, stages in order. Episode limit: 900 s of simulation time.
 
+### Watching the robot
+- **Live:** run `04` from the "Ubuntu on Xorg" desktop session; the Isaac Sim window opens and shows the robot under our policy.
+- **Recorded:** the evaluator saves three camera videos per episode in
+  `eval_result/episodes/<run>/env_XXXX/episode_XXXXXX/{first_person,left_hand,right_hand}_camera_rgb.mp4` (+ `manifest.json`,
+  `events.jsonl`). To send them back, make one small video per episode (needs `sudo apt install ffmpeg` on the host):
+  ```bash
+  tools/episode_preview.sh $WORKDIR/eval_result/episodes      # writes ./previews/env_0000_episode_000000_preview.mp4 ...
+  ```
+  These are root-owned (written by the simulator container); that's why the previews go to `./previews`, not next to them.
+- **Laptop, no simulator:** `tools/demo_compare.py` plays a recorded demo next to plots of what the policy predicts vs what the
+  human commanded (uses the training data and `train/` code; GPU optional):
+  ```bash
+  python tools/demo_compare.py --episode ~/ecm_data/store/Roco_ChamberTask_LeRobot_v30/batch3/ChamberServiceTask_1794021324956217
+  ```
+  That is **not** a simulation: the robot in the video follows the human's commands; only the plots show the policy.
+
 ## 3. Tuning the simulator (`config/chamber_server.json`)
 | Key | Default | Notes |
 |---|---|---|

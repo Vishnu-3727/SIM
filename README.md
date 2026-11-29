@@ -29,7 +29,7 @@ scripts/   00 check · 01 install prereqs · 02 fetch evaluator image · 03 buil
 config/    chamber_server.json  (evaluator scene/device/num_envs — edit here)
 policy/    Dockerfile, policy_bc.py (gRPC client), bc_model.py, model.pt (v4 weights, 4 MB)
 train/     prep_cache.py, train_bc.py, ecm_dataset.py, ecm_data.py (chunked dataset downloader), manifest.json
-tools/     mock_eval.py  (fake evaluator for testing a policy image WITHOUT the simulator)
+tools/     mock_eval.py (fake evaluator, no simulator) · episode_preview.sh (recorded episode → one video) · demo_compare.py (policy vs demo video)
 .env.example   every tunable, with defaults
 ```
 
