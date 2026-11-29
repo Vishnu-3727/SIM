@@ -54,13 +54,13 @@ work (raise it) or the robot refusing to drive to the table (lower it). Report w
 python3 -m venv .venv && . .venv/bin/activate
 pip install grpcio==1.85.3 protobuf==7.36.2 numpy==2.3.1
 ECM_REPO=~/sim-work/ecm2027_sim_track python tools/mock_eval.py   # = $WORKDIR from .env --port 50000 --envs 4 &
-docker run --rm --network host -e ECM27_EVAL_ENDPOINT=127.0.0.1:50000 ecm27-bc:v3
+docker run --rm --network host -e ECM27_EVAL_ENDPOINT=127.0.0.1:50000 ecm27-bc:v4
 ```
 The mock sends correctly shaped random observations and validates every action (size, finite, quaternion, range). It ends with
 `PASS`/`FAIL`. It proves the *interface*, not that the policy is any good.
 
 ## 5. Replace the policy / train more
-- New weights: put `model.pt` in `policy/`, bump `POLICY_IMAGE` in `.env` (e.g. `ecm27-bc:v3`), run `03`, then `04`.
+- New weights: put `model.pt` in `policy/`, bump `POLICY_IMAGE` in `.env` (e.g. `ecm27-bc:v5`), run `03`, then `04`.
 - New architecture: keep `policy_bc.py`'s main loop unchanged; change `bc_model.py` + `LearnedPolicy`. Always output the **20-dim legacy
   action** if trained on this dataset (never truncate to 19).
 - Training data (Hugging Face, 2.17 TB total, ~520 GB are duplicate copies): cut into chunks of <= 95 GB.
@@ -78,10 +78,13 @@ The mock sends correctly shaped random observations and validates every action (
   On an 8 GB laptop GPU keep to <= ~45k cached frames. For more data add `--data_device cpu` (frames stay in RAM, batches
   go to the GPU; all 373 episodes at stride 8 is ~15.7 GB of RAM). GPUs without bf16 (T4, P100) use fp16 automatically.
   v0 (72 episodes, stride 8, 15 min) overfit after ~5 min. v1 (all 373 episodes, `--stride 24`, 30 min, `cache_all24`) was the
-  first full-data model; v2 = v1 + quaternion-sign canonicalisation (default in `train_bc.py`; `--no_quat_canon` turns it off) is the
-  shipped `policy/model.pt`. Compare checkpoints fairly (raw action units, held-out episodes) with
+  first full-data model; v2 = v1 + quaternion-sign canonicalisation (default in `train_bc.py`; `--no_quat_canon` turns it off).
+  v4 (shipped `policy/model.pt`) = same code, all 373 episodes at `--stride 8`, 150 min on a Kaggle T4 (`--data_device cpu`).
+  Compare checkpoints fairly (raw action units, held-out episodes) with
   `python train/compare_ckpts.py --cache <cache> --exclude_dir <cache a model trained on> --ckpt a.pt b.pt`:
-  step-0 MAE v0 0.078 · v1 0.053 · v2 0.043 · predict-the-mean 0.177 (30 held-out episodes, quaternions scored sign-invariantly).
+  step-0 MAE v0 0.078 · v1 0.053 · v2 0.043 · v4 0.041 · predict-the-mean 0.177 (30 held-out episodes, quaternions scored
+  sign-invariantly; v4 vs v2: arms equal, gripper 0.038 vs 0.048, base 0.098 vs 0.103). Stride 8 without the quaternion fix
+  scored 0.050, so the fix matters more than 3x the data.
   Why the fix: the demos store quaternions with w >= 0, so the sign flips when w ~ 0 and the model averaged q and -q toward zero
   (4% of v1's predicted arm orientations had norm < 0.5). Flipping targets to each arm's reference hemisphere removed that (v2: 0%).
 
@@ -90,7 +93,7 @@ Per the README: a Linux amd64 image whose default entrypoint starts the client w
 internet. Export with `./scripts/03_build_policy_image.sh --save` (writes the `.tar` and prints its sha256) and use the official
 submission form. Limit: 5 submissions, deadline 2026-12-30 12:00 SGT. **Don't spend one on an unverified policy** — run it through step 1 first.
 
-The README asks for the image's CPU, GPU and GPU-memory requirements. Measured for `ecm27-bc:v3` (laptop, `--cpus 4`, `--network none`):
+The README asks for the image's CPU, GPU and GPU-memory requirements. Measured for `ecm27-bc:v4` (laptop, `--cpus 4`, `--network none`):
 
 | Item | Value |
 |---|---|
