@@ -40,7 +40,7 @@ run_docker() {
 # - --headless-xvfb mode (xvfb-run availability and Isaac/Omniverse compatibility inside EVAL_IMAGE).
 # - gRPC overlay of newer official code onto the old evaluator image (pip install of grpcio/protobuf inside it needs internet).
 # - Episode video recording: the gRPC evaluator always records 3 camera MP4s per episode via ffmpeg+libx264; if the image
-#   lacks it, the overlay wrapper pip-installs imageio-ffmpeg (tested in a plain Python container, not in EVAL_IMAGE).
+#   lacks it, a wrapper (applied with or without the overlay) pip-installs imageio-ffmpeg (tested in a plain Python container, not in EVAL_IMAGE).
 
 cleanup() {
   local rc=$?
@@ -135,10 +135,12 @@ fi
 
 SIM_CMD=(bash scripts/run_eval_env.sh --remote_protocol=grpc --eval_env_config /cfg/chamber_server.json --ipc_host=0.0.0.0 "--ipc_port=$EVAL_PORT" --eval_record_dir /workspace/robofinals/eval_result/episodes)
 $HEADLESS && SIM_CMD=(xvfb-run -a "${SIM_CMD[@]}")
+# The gRPC evaluator always records episode videos with ffmpeg+libx264 (no off switch); make sure it exists, overlay or not.
+SIM_CMD=(bash -c 'set -e; { ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libx264; } || { python -m pip install --no-cache-dir -q imageio-ffmpeg && mkdir -p /tmp/ffbin && ln -sf "$(python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())")" /tmp/ffbin/ffmpeg && export PATH="/tmp/ffbin:$PATH"; }; { ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libx264; } || { echo "ERROR: no ffmpeg with libx264 (episode video recording will crash the evaluator)" >&2; exit 1; }; exec "$@"' _ "${SIM_CMD[@]}")
 OVERLAY_ARGS=()
 if $OVERLAY; then
   OVERLAY_ARGS=(-v "$WORKDIR/eval_overlay.tar:/overlay.tar:ro" -w /workspace/robofinals)
-  SIM_CMD=(bash -c 'set -e; tar -xf /overlay.tar -C /workspace/robofinals; python -c "import grpc, google.protobuf" 2>/dev/null || python -m pip install --no-cache-dir "grpcio>=1.60" "protobuf>=5"; python -c "import robofinals.distributed.grpc_policy" ; { ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libx264; } || { python -m pip install --no-cache-dir -q imageio-ffmpeg && mkdir -p /tmp/ffbin && ln -sf "$(python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())")" /tmp/ffbin/ffmpeg && export PATH="/tmp/ffbin:$PATH"; }; { ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libx264; } || { echo "ERROR: no ffmpeg with libx264 (episode video recording will crash the evaluator)" >&2; exit 1; }; exec "$@"' _ "${SIM_CMD[@]}")
+  SIM_CMD=(bash -c 'set -e; tar -xf /overlay.tar -C /workspace/robofinals; python -c "import grpc, google.protobuf" 2>/dev/null || python -m pip install --no-cache-dir "grpcio>=1.60" "protobuf>=5"; python -c "import robofinals.distributed.grpc_policy" ; exec "$@"' _ "${SIM_CMD[@]}")
 fi
 X_ARGS=()
 if ! $HEADLESS; then
