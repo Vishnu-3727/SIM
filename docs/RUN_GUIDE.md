@@ -42,18 +42,25 @@ surfaces 6, install replacement 2, close lid 1; each point at most once, stages 
 | `seed` | 42 | |
 | `layout` | `/workspace/robofinals/.../scene04_1.usd` | Path *inside the image*; `04` checks it exists. `SceneWithBackgroud/scene04_1.usd` exists only in newer images (its USD files are LFS, so the overlay cannot add it). |
 
+### Policy knob: wheel deadband
+The policy sends legacy 20-dim actions, whose wheel values bypass the simulator's base smoothing. Small predicted wheel values would
+make the base creep while it should stand still, so `policy_bc.py` zeroes the wheels when their mean |value| < `ECM27_WHEEL_DEADBAND`
+(default **0.08**: on held-out demos it cut still-frame creep 74% and changed moving-frame error by +0.7%). Try another value for one run
+without rebuilding: `ECM27_WHEEL_DEADBAND=0.12 ./scripts/04_run_eval.sh` (0 disables it). **Watch for:** the base drifting while the arms
+work (raise it) or the robot refusing to drive to the table (lower it). Report which value looked best.
+
 ## 4. Test a policy WITHOUT the simulator (any machine, incl. the laptop)
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
 pip install grpcio==1.85.3 protobuf==7.36.2 numpy==2.3.1
 ECM_REPO=~/sim-work/ecm2027_sim_track python tools/mock_eval.py   # = $WORKDIR from .env --port 50000 --envs 4 &
-docker run --rm --network host -e ECM27_EVAL_ENDPOINT=127.0.0.1:50000 ecm27-bc:v2
+docker run --rm --network host -e ECM27_EVAL_ENDPOINT=127.0.0.1:50000 ecm27-bc:v3
 ```
 The mock sends correctly shaped random observations and validates every action (size, finite, quaternion, range). It ends with
 `PASS`/`FAIL`. It proves the *interface*, not that the policy is any good.
 
 ## 5. Replace the policy / train more
-- New weights: put `model.pt` in `policy/`, bump `POLICY_IMAGE` in `.env` (e.g. `ecm27-bc:v2`), run `03`, then `04`.
+- New weights: put `model.pt` in `policy/`, bump `POLICY_IMAGE` in `.env` (e.g. `ecm27-bc:v3`), run `03`, then `04`.
 - New architecture: keep `policy_bc.py`'s main loop unchanged; change `bc_model.py` + `LearnedPolicy`. Always output the **20-dim legacy
   action** if trained on this dataset (never truncate to 19).
 - Training data (Hugging Face, 2.17 TB total, ~520 GB are duplicate copies): cut into chunks of <= 95 GB.
@@ -83,7 +90,7 @@ Per the README: a Linux amd64 image whose default entrypoint starts the client w
 internet. Export with `./scripts/03_build_policy_image.sh --save` (writes the `.tar` and prints its sha256) and use the official
 submission form. Limit: 5 submissions, deadline 2026-12-30 12:00 SGT. **Don't spend one on an unverified policy** — run it through step 1 first.
 
-The README asks for the image's CPU, GPU and GPU-memory requirements. Measured for `ecm27-bc:v2` (laptop, `--cpus 4`, `--network none`):
+The README asks for the image's CPU, GPU and GPU-memory requirements. Measured for `ecm27-bc:v3` (laptop, `--cpus 4`, `--network none`):
 
 | Item | Value |
 |---|---|

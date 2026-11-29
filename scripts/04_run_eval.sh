@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Usage: scripts/04_run_eval.sh [--config FILE] [--keep] [--headless-xvfb] [--dry-run]
 # Runs the official evaluator simulator and policy containers together and collects results.
+# Env: ECM27_WHEEL_DEADBAND=<float> overrides the policy's wheel deadband (default 0.08) for this run.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 [ -f "$ROOT/.env" ] && set -a && . "$ROOT/.env" && set +a
 : "${EVAL_IMAGE:=robofinals:ecm2027-chamber-service-1fd0e3ea9}"
-: "${POLICY_IMAGE:=ecm27-bc:v2}"
+: "${POLICY_IMAGE:=ecm27-bc:v3}"
 : "${DOCKER_NET:=ecm-net}"
 : "${EVAL_PORT:=50000}"
 : "${EVAL_CPUSET:=0-7}"
@@ -173,8 +174,12 @@ if ! $DRY_RUN; then
 fi
 
 # 5. Start policy container in foreground
+POLICY_ENV=(-e "ECM27_EVAL_ENDPOINT=ecm-simulator:$EVAL_PORT")
+if [ -n "${ECM27_WHEEL_DEADBAND:-}" ]; then
+  POLICY_ENV+=(-e "ECM27_WHEEL_DEADBAND=$ECM27_WHEEL_DEADBAND")
+fi
 if $DRY_RUN; then
-  run_docker run --name ecm-policy --network "$DOCKER_NET" -e "ECM27_EVAL_ENDPOINT=ecm-simulator:$EVAL_PORT" "$POLICY_IMAGE"
+  run_docker run --name ecm-policy --network "$DOCKER_NET" "${POLICY_ENV[@]}" "$POLICY_IMAGE"
 else
-  docker run --name ecm-policy --network "$DOCKER_NET" -e "ECM27_EVAL_ENDPOINT=ecm-simulator:$EVAL_PORT" "$POLICY_IMAGE" 2>&1 | tee "$WORKDIR/eval_result/policy.log"
+  docker run --name ecm-policy --network "$DOCKER_NET" "${POLICY_ENV[@]}" "$POLICY_IMAGE" 2>&1 | tee "$WORKDIR/eval_result/policy.log"
 fi

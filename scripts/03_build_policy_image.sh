@@ -8,7 +8,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 : "${ECM_REPO_URL:=https://github.com/rocochallenge/ecm2027_sim_track.git}"
 : "${ECM_REPO_COMMIT:=9759226b84e46bb157df43878368c5a8b226f6b5}"
-: "${POLICY_IMAGE:=ecm27-bc:v2}"
+: "${POLICY_IMAGE:=ecm27-bc:v3}"
 : "${WORKDIR:=$HOME/sim-work}"
 
 if [ -t 1 ]; then

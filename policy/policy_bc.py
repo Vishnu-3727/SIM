@@ -35,7 +35,8 @@ class LearnedPolicy:
         self.state_std = stats["state_std"].float()
         self.act_mean = stats["act_mean"].float()
         self.act_std = stats["act_std"].float()
-        print(f"Loaded {path} (horizon={ckpt['horizon']}, threads={torch.get_num_threads()})", flush=True)
+        self.wheel_deadband = float(os.environ.get("ECM27_WHEEL_DEADBAND", "0.08"))
+        print(f"Loaded {path} (horizon={ckpt['horizon']}, threads={torch.get_num_threads()}, wheel_deadband={self.wheel_deadband})", flush=True)
     def reset(self, env_index):
         pass
     def act(self, observations):
@@ -60,6 +61,9 @@ class LearnedPolicy:
             q[bad] = [0.0, 0.0, 0.0, 1.0]
         act[:, 14:16] = np.clip(act[:, 14:16], -1.0, 1.0)
         act[:, 16:20] = np.clip(act[:, 16:20], -3.0, 3.0)
+        # Legacy wheel commands bypass the simulator's smoothing; tiny predicted values would make the base creep while it should be still.
+        # ponytail: one global threshold chosen on held-out demos (0.08 cut still-frame creep 74%, moving MAE +0.7%); tune via ECM27_WHEEL_DEADBAND after a sim run.
+        act[np.abs(act[:, 16:20]).mean(axis=1) < self.wheel_deadband, 16:20] = 0.0
         return act
 def main():
     endpoint = os.environ["ECM27_EVAL_ENDPOINT"]

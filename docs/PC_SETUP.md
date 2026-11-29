@@ -187,11 +187,11 @@ and put it in `.env` as `HF_TOKEN=hf_...`. Never share or commit that token.
 ./scripts/03_build_policy_image.sh
 ```
 What happens: clones the official competition repo (pinned version) into `WORKDIR/ecm2027_sim_track`, builds the Docker
-image `ecm27-bc:v2` (~1.7 GB, downloads Python packages), then runs an **offline** test of it. It must end with:
+image `ecm27-bc:v3` (~1.7 GB, downloads Python packages), then runs an **offline** test of it. It must end with:
 ```
 [ OK ] Offline smoke test passed
 ```
-Check: `docker images` now also lists `ecm27-bc   v2`.
+Check: `docker images` now also lists `ecm27-bc   v3`.
 
 ---
 
@@ -241,7 +241,7 @@ The old copy in `/var/lib/docker` still uses space on `/`. Leave it until a full
 ## Freeing space afterwards
 ```bash
 docker images                           # see what's using space
-docker image rm ecm27-bc:v2             # remove our policy image (rebuild any time with step 6)
+docker image rm ecm27-bc:v3             # remove our policy image (rebuild any time with step 6)
 docker image rm robofinals:ecm2027-chamber-service-1fd0e3ea9   # removes the 53 GB simulator (re-load needs step 5)
 docker system prune                     # removes stopped containers and build cache (asks first)
 rm -rf ~/sim-work/hf                    # the 15 GB download, once the image is loaded
