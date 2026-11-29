@@ -68,7 +68,8 @@ The mock sends correctly shaped random observations and validates every action (
   `train/manifest.json` lists every chunk (`p0-lerobot`, `p1-evalimage-batch2`, `raw-b1-01…`, `tar-b3-01…`, `tar-b4-01…`).
   **2026-11-29: the organisers deleted the raw `Roco/batch*` and `Roco/ChamberServiceTask` files**, so `p1-*` and `raw-b1-*` now
   download nothing; `p0-lerobot` (the LeRobot training set) is intact.
-  On an 8 GB laptop GPU keep to <= ~45k cached frames; the PC/Kaggle can hold far more.
+  On an 8 GB laptop GPU keep to <= ~45k cached frames. For more data add `--data_device cpu` (frames stay in RAM, batches
+  go to the GPU; all 373 episodes at stride 8 is ~15.7 GB of RAM). GPUs without bf16 (T4, P100) use fp16 automatically.
   v0 result: best val loss 0.231 vs 0.395 for "predict the mean action"; overfits after ~5 min, so **more data, not more minutes**.
 
 ## 6. Submitting to the organisers

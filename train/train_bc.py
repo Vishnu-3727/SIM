@@ -43,34 +43,46 @@ class BCPolicy(nn.Module):
         return self.head(torch.cat(feats, dim=-1)).view(-1, self.horizon, 20)
 
 
-def load_episodes(cache_dir: str, val_frac: float, horizon: int, dev: torch.device):
+def load_episodes(cache_dir: str, val_frac: float, horizon: int, data_dev: torch.device):
     files = sorted(Path(cache_dir).expanduser().glob("*.npz"))
     n_val = math.ceil(val_frac * len(files))
     n_tr = len(files) - n_val
     offs = np.arange(horizon)[None, :]
 
     def pack(ep_files):
-        fps, lhs, rhs, sts, tgs = [], [], [], [], []
+        counts = []
         for f in ep_files:
             with np.load(f) as d:
-                fps.append(d["fp"])
-                lhs.append(d["lh"])
-                rhs.append(d["rh"])
-                sts.append(d["state"])
+                counts.append(len(d["idx"]))
+        n = sum(counts)
+        with np.load(ep_files[0]) as d:
+            _, fp_h, fp_w, _ = d["fp"].shape
+            _, lh_h, lh_w, _ = d["lh"].shape
+            _, rh_h, rh_w, _ = d["rh"].shape
+
+        fp = torch.empty((n, 3, fp_h, fp_w), dtype=torch.uint8, device=data_dev)
+        lh = torch.empty((n, 3, lh_h, lh_w), dtype=torch.uint8, device=data_dev)
+        rh = torch.empty((n, 3, rh_h, rh_w), dtype=torch.uint8, device=data_dev)
+        st = torch.empty((n, 77), dtype=torch.float32, device=data_dev)
+        tg = torch.empty((n, horizon, 20), dtype=torch.float32, device=data_dev)
+
+        a = 0
+        for f, cnt in zip(ep_files, counts):
+            b = a + cnt
+            with np.load(f) as d:
+                fp[a:b] = torch.from_numpy(d["fp"]).permute(0, 3, 1, 2)
+                lh[a:b] = torch.from_numpy(d["lh"]).permute(0, 3, 1, 2)
+                rh[a:b] = torch.from_numpy(d["rh"]).permute(0, 3, 1, 2)
+                st[a:b] = torch.from_numpy(d["state"])
                 act = d["action_full"]
                 g = np.clip(d["idx"][:, None] + offs, 0, len(act) - 1)
-                tgs.append(act[g])
-        to_img = lambda a: torch.from_numpy(np.concatenate(a)).permute(0, 3, 1, 2).contiguous().to(dev)
-        return (
-            to_img(fps),
-            to_img(lhs),
-            to_img(rhs),
-            torch.from_numpy(np.concatenate(sts)).to(dev, dtype=torch.float32),
-            torch.from_numpy(np.concatenate(tgs)).to(dev, dtype=torch.float32),
-        )
+                tg[a:b] = torch.from_numpy(act[g])
+            a = b
+        return fp, lh, rh, st, tg
 
     tr = pack(files[:n_tr])
     va = pack(files[n_tr:])
+    print(f"loaded train={len(tr[3])} val={len(va[3])} frames from {len(files)} files on {data_dev}")
     s_mean = tr[3].mean(dim=0, keepdim=True)
     s_std = tr[3].std(dim=0, keepdim=True).clamp(min=1e-3)
     a_mean = tr[4].mean(dim=(0, 1), keepdim=True)
@@ -82,17 +94,22 @@ def load_episodes(cache_dir: str, val_frac: float, horizon: int, dev: torch.devi
 
 
 @torch.no_grad()
-def eval_val(model, va, bs: int):
+def eval_val(model, va, val_idx, bs: int, dev: torch.device, amp_dtype: torch.dtype):
     model.eval()
-    n = min(len(va[3]), 4096)
+    n = len(val_idx)
     losses, total = 0.0, 0
     for i in range(0, n, bs):
-        j = min(i + bs, n)
-        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-            pred = model(va[0][i:j], va[1][i:j], va[2][i:j], va[3][i:j], aug=False)
-            loss = F.smooth_l1_loss(pred, va[4][i:j])
-        losses += loss.item() * (j - i)
-        total += j - i
+        idx = val_idx[i : min(i + bs, n)]
+        fp = va[0][idx].to(dev, non_blocking=True)
+        lh = va[1][idx].to(dev, non_blocking=True)
+        rh = va[2][idx].to(dev, non_blocking=True)
+        st = va[3][idx].to(dev, non_blocking=True)
+        tg = va[4][idx].to(dev, non_blocking=True)
+        with torch.amp.autocast("cuda", dtype=amp_dtype):
+            pred = model(fp, lh, rh, st, aug=False)
+            loss = F.smooth_l1_loss(pred, tg)
+        losses += loss.item() * len(idx)
+        total += len(idx)
     model.train()
     return losses / max(total, 1)
 
@@ -106,16 +123,23 @@ def main():
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--out", default="~/ecm_data/ckpt/bc.pt")
     p.add_argument("--val_frac", type=float, default=0.1)
+    p.add_argument("--data_device", choices=["cuda", "cpu"], default="cuda")
     args = p.parse_args()
 
     dev = torch.device("cuda")
+    data_dev = torch.device(args.data_device)
+    amp_dtype = torch.bfloat16 if torch.cuda.get_device_capability()[0] >= 8 else torch.float16
+    print(f"amp_dtype={amp_dtype}")
+
     out_path = Path(args.out).expanduser()
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    tr, va, stats = load_episodes(args.cache, args.val_frac, args.horizon, dev)
+    tr, va, stats = load_episodes(args.cache, args.val_frac, args.horizon, data_dev)
     n_train = len(tr[3])
+    val_idx = torch.from_numpy(np.linspace(0, len(va[3]) - 1, min(len(va[3]), 8192), dtype=np.int64)).to(data_dev)
 
     model = BCPolicy(args.horizon).to(dev)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
+    scaler = torch.amp.GradScaler("cuda", enabled=(amp_dtype == torch.float16))
     budget = args.minutes * 60.0
     t0 = last_log = time.monotonic()
     step = samples = 0
@@ -128,14 +152,22 @@ def main():
         for pg in opt.param_groups:
             pg["lr"] = args.lr * lr_scale
 
-        idx = torch.randint(0, n_train, (args.bs,), device=dev)
+        idx = torch.randint(0, n_train, (args.bs,), device=data_dev)
+        fp = tr[0][idx].to(dev, non_blocking=True)
+        lh = tr[1][idx].to(dev, non_blocking=True)
+        rh = tr[2][idx].to(dev, non_blocking=True)
+        st = tr[3][idx].to(dev, non_blocking=True)
+        tg = tr[4][idx].to(dev, non_blocking=True)
+
         opt.zero_grad(set_to_none=True)
-        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-            pred = model(tr[0][idx], tr[1][idx], tr[2][idx], tr[3][idx], aug=True)
-            loss = F.smooth_l1_loss(pred, tr[4][idx])
-        loss.backward()
+        with torch.amp.autocast("cuda", dtype=amp_dtype):
+            pred = model(fp, lh, rh, st, aug=True)
+            loss = F.smooth_l1_loss(pred, tg)
+        scaler.scale(loss).backward()
+        scaler.unscale_(opt)
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        opt.step()
+        scaler.step(opt)
+        scaler.update()
 
         step += 1
         samples += args.bs
@@ -144,7 +176,7 @@ def main():
 
         now = time.monotonic()
         if now - last_log >= 60.0 or now - t0 >= budget:
-            val_loss = eval_val(model, va, args.bs)
+            val_loss = eval_val(model, va, val_idx, args.bs, dev, amp_dtype)
             if val_loss < best_val:
                 best_val = val_loss
                 torch.save({"state_dict": model.state_dict(), "stats": stats, "args": vars(args), "horizon": args.horizon}, out_path)

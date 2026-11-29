@@ -66,6 +66,16 @@ else
   else
     bad "NVIDIA Container Toolkit: missing ('nvidia' runtime not in docker info and no nvidia-ctk)"
   fi
+  root_dir="$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || sudo -n docker info -f '{{.DockerRootDir}}' 2>/dev/null || echo /var/lib/docker)"
+  p="$root_dir"; while [ ! -e "$p" ] && [ "$p" != "/" ]; do p="$(dirname "$p")"; done
+  ddisk_gb="$(df -BG --output=avail "$p" 2>/dev/null | tail -n1 | tr -dc '0-9' || true)"
+  if docker image inspect "$EVAL_IMAGE" >/dev/null 2>&1 || sudo -n docker image inspect "$EVAL_IMAGE" >/dev/null 2>&1; then
+    ok "Docker data dir ($root_dir): ${ddisk_gb:-0} GB free (evaluator image already loaded)"
+  elif [ "${ddisk_gb:-0}" -lt 60 ]; then
+    bad "Docker data dir ($root_dir): ${ddisk_gb:-0} GB free (< 60 GB needed for the 53 GB evaluator image; see PC_SETUP.md 'Move Docker data')"
+  else
+    ok "Docker data dir ($root_dir): ${ddisk_gb:-0} GB free"
+  fi
 fi
 
 if [ "$docker_ok" -eq 1 ]; then
