@@ -1,0 +1,128 @@
+import argparse
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from train_bc import BCPolicy
+
+
+def select_episodes(cache_dir: str, episodes, exclude_dirs, last_frac: float):
+    cache = Path(cache_dir).expanduser()
+    if episodes:
+        files = [cache / Path(e).name for e in episodes]
+    else:
+        all_files = sorted(cache.glob("*.npz"))
+        n_val = math.ceil(last_frac * len(all_files))
+        files = all_files[len(all_files) - n_val :]
+    excl = {p.name for d in exclude_dirs for p in Path(d).expanduser().iterdir()}
+    files = [f for f in files if f.name not in excl]
+    if not files:
+        raise SystemExit("No episodes selected for evaluation.")
+    return files
+
+
+def load_data(ep_files):
+    fps, lhs, rhs, sts, acts, idxs = [], [], [], [], [], []
+    for f in ep_files:
+        with np.load(f) as d:
+            fps.append(torch.from_numpy(d["fp"]).permute(0, 3, 1, 2))
+            lhs.append(torch.from_numpy(d["lh"]).permute(0, 3, 1, 2))
+            rhs.append(torch.from_numpy(d["rh"]).permute(0, 3, 1, 2))
+            sts.append(torch.from_numpy(d["state"]))
+            acts.append(d["action_full"])
+            idxs.append(d["idx"])
+    return torch.cat(fps), torch.cat(lhs), torch.cat(rhs), torch.cat(sts), acts, idxs
+
+
+def make_targets(acts, idxs, horizon: int) -> torch.Tensor:
+    offs = np.arange(horizon)[None, :]
+    parts = [act[np.clip(idx[:, None] + offs, 0, len(act) - 1)] for act, idx in zip(acts, idxs)]
+    return torch.from_numpy(np.concatenate(parts, axis=0))
+
+
+def summarize(s0: float, sa: float, sl: float, sr: float, sg: float, sb: float, n: int, h: int):
+    return s0 / (n * 20), sa / (n * h * 20), sl / (n * 7), sr / (n * 7), sg / (n * 2), sb / (n * 4)
+
+
+@torch.no_grad()
+def eval_ckpt(ckpt, fp, lh, rh, st, tg, bs: int, dev: torch.device):
+    horizon = int(ckpt["horizon"])
+    model = BCPolicy(horizon).to(dev)
+    model.load_state_dict(ckpt["state_dict"])
+    model.eval()
+    stats = ckpt["stats"]
+    s_mean, s_std = stats["state_mean"].to(dev), stats["state_std"].to(dev)
+    a_mean, a_std = stats["act_mean"].to(dev), stats["act_std"].to(dev)
+
+    n = len(st)
+    s0 = sa = sl = sr = sg = sb = 0.0
+    for i in range(0, n, bs):
+        j = min(i + bs, n)
+        b_st = (st[i:j].to(dev) - s_mean) / s_std
+        pred = model(fp[i:j].to(dev), lh[i:j].to(dev), rh[i:j].to(dev), b_st, aug=False) * a_std + a_mean
+        err = (pred - tg[i:j].to(dev)).abs()
+        err0 = err[:, 0, :]
+        sa += err.sum().item()
+        s0 += err0.sum().item()
+        sl += err0[:, 0:7].sum().item()
+        sr += err0[:, 7:14].sum().item()
+        sg += err0[:, 14:16].sum().item()
+        sb += err0[:, 16:20].sum().item()
+    return summarize(s0, sa, sl, sr, sg, sb, n, horizon)
+
+
+def eval_mean_baseline(acts, tg: torch.Tensor):
+    mean_act = torch.from_numpy(np.concatenate(acts, axis=0).mean(axis=0))
+    err = (mean_act[None, None, :] - tg).abs()
+    err0 = err[:, 0, :]
+    return summarize(
+        err0.sum().item(), err.sum().item(),
+        err0[:, 0:7].sum().item(), err0[:, 7:14].sum().item(),
+        err0[:, 14:16].sum().item(), err0[:, 16:20].sum().item(),
+        len(tg), tg.shape[1],
+    )
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--cache", required=True)
+    p.add_argument("--episodes", nargs="+", default=None)
+    p.add_argument("--exclude_dir", nargs="+", default=[])
+    p.add_argument("--last_frac", type=float, default=0.1)
+    p.add_argument("--ckpt", nargs="+", required=True)
+    p.add_argument("--bs", type=int, default=256)
+    args = p.parse_args()
+
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    ep_files = select_episodes(args.cache, args.episodes, args.exclude_dir, args.last_frac)
+    fp, lh, rh, st, acts, idxs = load_data(ep_files)
+
+    targets = {}
+    rows = []
+    first_h = None
+    for ckpt_path in args.ckpt:
+        ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+        h = int(ckpt["horizon"])
+        if first_h is None:
+            first_h = h
+        if h not in targets:
+            targets[h] = make_targets(acts, idxs, h)
+        rows.append((Path(ckpt_path).name, *eval_ckpt(ckpt, fp, lh, rh, st, targets[h], args.bs, dev)))
+
+    rows.append(("mean-action", *eval_mean_baseline(acts, targets[first_h])))
+
+    print(f"Evaluated {len(ep_files)} episodes, {len(st)} frames (device={dev})")
+    w = max([len("name"), len("mean-action")] + [len(Path(c).name) for c in args.ckpt])
+    hdr = f"{'name':<{w}} | {'step0_MAE':>9} | {'all_MAE':>9} | {'larm':>8} | {'rarm':>8} | {'grip':>8} | {'base':>8}"
+    print(hdr)
+    print("-" * len(hdr))
+    for name, s0, sa, la, ra, gr, ba in rows:
+        print(f"{name:<{w}} | {s0:9.5f} | {sa:9.5f} | {la:8.5f} | {ra:8.5f} | {gr:8.5f} | {ba:8.5f}")
+
+
+if __name__ == "__main__":
+    main()

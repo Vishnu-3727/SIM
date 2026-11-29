@@ -47,7 +47,7 @@ surfaces 6, install replacement 2, close lid 1; each point at most once, stages 
 python3 -m venv .venv && . .venv/bin/activate
 pip install grpcio==1.85.3 protobuf==7.36.2 numpy==2.3.1
 ECM_REPO=~/sim-work/ecm2027_sim_track python tools/mock_eval.py   # = $WORKDIR from .env --port 50000 --envs 4 &
-docker run --rm --network host -e ECM27_EVAL_ENDPOINT=127.0.0.1:50000 ecm27-bc:v0
+docker run --rm --network host -e ECM27_EVAL_ENDPOINT=127.0.0.1:50000 ecm27-bc:v1
 ```
 The mock sends correctly shaped random observations and validates every action (size, finite, quaternion, range). It ends with
 `PASS`/`FAIL`. It proves the *interface*, not that the policy is any good.
@@ -70,7 +70,10 @@ The mock sends correctly shaped random observations and validates every action (
   download nothing; `p0-lerobot` (the LeRobot training set) is intact.
   On an 8 GB laptop GPU keep to <= ~45k cached frames. For more data add `--data_device cpu` (frames stay in RAM, batches
   go to the GPU; all 373 episodes at stride 8 is ~15.7 GB of RAM). GPUs without bf16 (T4, P100) use fp16 automatically.
-  v0 result: best val loss 0.231 vs 0.395 for "predict the mean action"; overfits after ~5 min, so **more data, not more minutes**.
+  v0 (72 episodes, stride 8, 15 min) overfit after ~5 min. v1 (all 373 episodes, `--stride 24`, 30 min, `cache_all24`) is the
+  shipped `policy/model.pt`. Compare checkpoints fairly (raw action units, held-out episodes) with
+  `python train/compare_ckpts.py --cache <cache> --exclude_dir <cache a model trained on> --ckpt a.pt b.pt`:
+  step-0 MAE v0 0.084 · v1 0.057 · predict-the-mean 0.191 (30 held-out episodes).
 
 ## 6. Submitting to the organisers
 Per the README: a Linux amd64 image whose default entrypoint starts the client with no arguments; weights and deps inside; must run without
@@ -86,5 +89,5 @@ submission form. Limit: 5 submissions, deadline 2026-12-30 12:00 SGT. **Don't sp
 - `device: cpu` with `--gpus all`, `--cpuset-cpus 0-7`, and X11 are copied from the image README's "verified configuration"; other
   setups (headless, other GPUs, `cuda:0`) are untested.
 - The recorded dataset is 30 fps; the simulator control step is 0.02 s. The relationship is unknown and can break a policy that trains well.
-- The v0 policy uses only the first action of an 8-step prediction; no temporal smoothing.
+- The policy uses only the first action of an 8-step prediction; no temporal smoothing.
 - The evaluator README states a full 900 s rollout and sustained stability were **not** established by its own packaging checks.
