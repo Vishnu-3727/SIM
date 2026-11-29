@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: scripts/04_run_eval.sh [--config FILE] [--keep] [--headless-xvfb] [--dry-run]
+# Usage: scripts/04_run_eval.sh [--config FILE] [--keep] [--window] [--headless-xvfb] [--dry-run]
 # Runs the official evaluator simulator and policy containers together and collects results.
 # Env: ECM27_WHEEL_DEADBAND=<float> overrides the policy's wheel deadband (default 0.08) for this run.
 set -euo pipefail
@@ -18,11 +18,12 @@ ok()   { printf "${G}[ OK ]${Z} %s\n" "$*"; }
 warn() { printf "${Y}[WARN]${Z} %s\n" "$*"; }
 bad()  { printf "${R}[FAIL]${Z} %s\n" "$*" >&2; exit 1; }
 
-DRY_RUN=false KEEP=false HEADLESS=false CONFIG="$ROOT/config/chamber_server.json" XHOST_SET=false
+DRY_RUN=false KEEP=false HEADLESS=false WINDOW=false CONFIG="$ROOT/config/chamber_server.json" XHOST_SET=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=true; shift ;;
     --keep) KEEP=true; shift ;;
+    --window) WINDOW=true; shift ;;   # open the Isaac Sim window (Isaac Lab 3 is headless unless --viz kit)
     --headless-xvfb) HEADLESS=true; shift ;;
     --config) CONFIG="${2:?missing --config arg}"; shift 2 ;;
     --episodes|--episodes=*) bad "--episodes is not supported; evaluation length is set by the evaluator" ;;
@@ -134,6 +135,7 @@ PY
 fi
 
 SIM_CMD=(bash scripts/run_eval_env.sh --remote_protocol=grpc --eval_env_config /cfg/chamber_server.json --ipc_host=0.0.0.0 "--ipc_port=$EVAL_PORT" --eval_record_dir /workspace/robofinals/eval_result/episodes)
+$WINDOW && SIM_CMD+=(--viz kit)
 $HEADLESS && SIM_CMD=(xvfb-run -a "${SIM_CMD[@]}")
 # The gRPC evaluator always records episode videos with ffmpeg+libx264 (no off switch); make sure it exists, overlay or not.
 SIM_CMD=(bash -c 'set -e; { ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libx264; } || { python -m pip install --no-cache-dir -q imageio-ffmpeg && mkdir -p /tmp/ffbin && ln -sf "$(python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())")" /tmp/ffbin/ffmpeg && export PATH="/tmp/ffbin:$PATH"; }; { ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libx264; } || { echo "ERROR: no ffmpeg with libx264 (episode video recording will crash the evaluator)" >&2; exit 1; }; exec "$@"' _ "${SIM_CMD[@]}")
