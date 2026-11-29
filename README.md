@@ -39,6 +39,9 @@ tools/     mock_eval.py  (fake evaluator for testing a policy image WITHOUT the 
   the policy image passes the mock evaluator.
 - **NOT verified (needs the PC):** loading the 15 GB evaluator image, starting the simulator, a full policy episode,
   and the readiness log pattern in `04`. See "Unverified" in [docs/RUN_GUIDE.md](docs/RUN_GUIDE.md).
+- **Known issue:** the only public evaluator image (`1fd0e3ea9`) is older than the gRPC interface our policy uses.
+  `04` detects this and overlays the newer official code into the simulator container — a workaround, untested
+  until the image is loaded on the PC. If `04` fails at startup, send `$WORKDIR/eval_result/simulator.log` back.
 - The v0 policy is a pipeline test (15 min of training on 72 of 373 episodes), not a competition policy.
 
 Deadline: **2026-12-30 12:00 Singapore time** · max 5 submissions · official repo:

@@ -10,6 +10,10 @@ Prerequisite: [PC_SETUP.md](PC_SETUP.md) steps 1-6 done (both Docker images pres
 What it does, in order:
 1. **Preflight** — Docker works; both images exist; the scene file named in `config/chamber_server.json` exists *inside*
    the evaluator image; `DISPLAY` is set.
+   **gRPC check:** if the image lacks `robofinals/distributed/grpc_policy.py` (true for the current public image `1fd0e3ea9`,
+   which predates the gRPC interface, `--eval_env_config` and 13-point scoring), `04` packs the non-LFS files of the official
+   repo checked out by `03` into `$WORKDIR/eval_overlay.tar` and unpacks it over `/workspace/robofinals` inside the
+   (throwaway) simulator container, installing `grpcio`/`protobuf` there if missing (needs internet). Run `03` before `04`.
 2. Creates the docker network (`ecm-net`) and `$WORKDIR/eval_result/`; runs `xhost +local:docker` (reverted on exit) so the
    container can draw on your X server.
 3. Starts the **simulator** container `ecm-simulator` (`--gpus all`, CPUs `EVAL_CPUSET`, X11 socket, config mounted read-only) running
@@ -36,13 +40,13 @@ surfaces 6, install replacement 2, close lid 1; each point at most once, stages 
 | `num_envs` | 1 | Parallel environments. The policy handles any N. Raise only if VRAM allows; protocol max is 27. |
 | `device` | `cpu` | The ECM example value. Try `cuda:0` if you want GPU physics — **unverified**; change one thing at a time. |
 | `seed` | 42 | |
-| `layout` | `/workspace/robofinals/.../scene04_1.usd` | Path *inside the image*; `04` checks it exists. Other scenes: `SceneWithBackgroud/scene04_1.usd`. |
+| `layout` | `/workspace/robofinals/.../scene04_1.usd` | Path *inside the image*; `04` checks it exists. `SceneWithBackgroud/scene04_1.usd` exists only in newer images (its USD files are LFS, so the overlay cannot add it). |
 
 ## 4. Test a policy WITHOUT the simulator (any machine, incl. the laptop)
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
 pip install grpcio==1.85.3 protobuf==7.36.2 numpy==2.3.1
-ECM_REPO=$WORKDIR/ecm2027_sim_track python tools/mock_eval.py --port 50000 --envs 4 &
+ECM_REPO=~/sim-work/ecm2027_sim_track python tools/mock_eval.py   # = $WORKDIR from .env --port 50000 --envs 4 &
 docker run --rm --network host -e ECM27_EVAL_ENDPOINT=127.0.0.1:50000 ecm27-bc:v0
 ```
 The mock sends correctly shaped random observations and validates every action (size, finite, quaternion, range). It ends with
@@ -62,6 +66,8 @@ The mock sends correctly shaped random observations and validates every action (
   python train/train_bc.py --cache ~/ecm_data/cache --minutes 15 --out ckpt/bc.pt
   ```
   `train/manifest.json` lists every chunk (`p0-lerobot`, `p1-evalimage-batch2`, `raw-b1-01…`, `tar-b3-01…`, `tar-b4-01…`).
+  **2026-11-29: the organisers deleted the raw `Roco/batch*` and `Roco/ChamberServiceTask` files**, so `p1-*` and `raw-b1-*` now
+  download nothing; `p0-lerobot` (the LeRobot training set) is intact.
   On an 8 GB laptop GPU keep to <= ~45k cached frames; the PC/Kaggle can hold far more.
   v0 result: best val loss 0.231 vs 0.395 for "predict the mean action"; overfits after ~5 min, so **more data, not more minutes**.
 
@@ -71,6 +77,8 @@ internet. Export with `./scripts/03_build_policy_image.sh --save` (writes the `.
 submission form. Limit: 5 submissions, deadline 2026-12-30 12:00 SGT. **Don't spend one on an unverified policy** — run it through step 1 first.
 
 ## Unverified (read before trusting)
+- The gRPC overlay in `04` (newer official code on the old `1fd0e3ea9` image runtime) has never run. If it fails, the fix is an
+  updated evaluator image from the organisers, not more patching.
 - The evaluator image has never been loaded or run by us. Everything in `04` follows the ECM README and the image README, but the
   readiness pattern (`listening|serving|ready|50000`) is a guess and is deliberately loose; the policy container waits for the server
   anyway, so a false positive is harmless.

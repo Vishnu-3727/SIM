@@ -10,6 +10,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 : "${EVAL_PORT:=50000}"
 : "${EVAL_CPUSET:=0-7}"
 : "${WORKDIR:=$HOME/sim-work}"
+: "${ECM_REPO_COMMIT:=9759226b84e46bb157df43878368c5a8b226f6b5}"
 
 if [ -t 1 ]; then G='\033[32m' Y='\033[33m' R='\033[31m' Z='\033[0m'; else G='' Y='' R='' Z=''; fi
 ok()   { printf "${G}[ OK ]${Z} %s\n" "$*"; }
@@ -36,6 +37,7 @@ run_docker() {
 # - Readiness log pattern ("listening|serving|ready|50000") against actual simulator stdout/stderr.
 # - GPU device index/selection inside chamber_server.json (assumed valid for --gpus all).
 # - --headless-xvfb mode (xvfb-run availability and Isaac/Omniverse compatibility inside EVAL_IMAGE).
+# - gRPC overlay of newer official code onto the old evaluator image (pip install of grpcio/protobuf inside it needs internet).
 
 cleanup() {
   local rc=$?
@@ -65,6 +67,16 @@ if ! $DRY_RUN; then
   docker image inspect "$POLICY_IMAGE" >/dev/null 2>&1 || bad "Missing $POLICY_IMAGE; run scripts/03_build_policy_image.sh"
 fi
 run_docker run --rm --entrypoint test "$EVAL_IMAGE" -f "$LAYOUT" || bad "Layout missing in $EVAL_IMAGE: $LAYOUT"
+OVERLAY=false
+if $DRY_RUN; then
+  run_docker run --rm --entrypoint test "$EVAL_IMAGE" -f /workspace/robofinals/robofinals/distributed/grpc_policy.py
+  OVERLAY=true
+elif docker run --rm --entrypoint test "$EVAL_IMAGE" -f /workspace/robofinals/robofinals/distributed/grpc_policy.py; then
+  ok "Evaluator image supports gRPC; no overlay"
+else
+  OVERLAY=true
+  warn "Evaluator image has no gRPC server; overlaying official code @ $ECM_REPO_COMMIT (UNVERIFIED workaround)"
+fi
 $HEADLESS || [ -n "${DISPLAY:-}" ] || bad "DISPLAY is not set (use --headless-xvfb or set DISPLAY)"
 ok "Preflight passed (layout: $LAYOUT)"
 
@@ -78,14 +90,67 @@ if ! $HEADLESS; then
 fi
 
 # 3. Start simulator container
+if $OVERLAY; then
+  REPO="$WORKDIR/ecm2027_sim_track"
+  if [ ! -e "$REPO/.git" ]; then
+    if $DRY_RUN; then
+      warn "Missing $REPO; run scripts/03_build_policy_image.sh first"
+    else
+      bad "Missing $REPO; run scripts/03_build_policy_image.sh first"
+    fi
+  else
+    HEAD_COMMIT="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || true)"
+    if [ "$HEAD_COMMIT" != "$ECM_REPO_COMMIT" ]; then
+      warn "Repo $REPO is at ${HEAD_COMMIT:-unknown}, expected $ECM_REPO_COMMIT"
+    fi
+  fi
+  if $DRY_RUN; then
+    printf '[DRY] build %s from %s (excluding LFS files)\n' "$WORKDIR/eval_overlay.tar" "$REPO"
+  else
+    python3 - "$REPO" "$WORKDIR/eval_overlay.tar" <<'PY'
+import os, subprocess, sys, tarfile
+
+repo, out_tar = sys.argv[1], sys.argv[2]
+tracked = subprocess.check_output(["git", "-C", repo, "ls-files", "-z"])
+attrs = subprocess.check_output(
+    ["git", "-C", repo, "check-attr", "-z", "--stdin", "filter"],
+    input=tracked,
+)
+parts = attrs.split(b"\x00")
+count = 0
+with tarfile.open(out_tar, "w") as tf:
+    for i in range(0, len(parts) - 2, 3):
+        path_b, val_b = parts[i], parts[i + 2]
+        if val_b != b"lfs":
+            rel = os.fsdecode(path_b)
+            tf.add(os.path.join(repo, rel), arcname=rel, recursive=False)
+            count += 1
+print(f"Packed {count} files into {out_tar}")
+PY
+  fi
+fi
+
 SIM_CMD=(bash scripts/run_eval_env.sh --remote_protocol=grpc --eval_env_config /cfg/chamber_server.json --ipc_host=0.0.0.0 "--ipc_port=$EVAL_PORT" --eval_record_dir /workspace/robofinals/eval_result/episodes)
 $HEADLESS && SIM_CMD=(xvfb-run -a "${SIM_CMD[@]}")
+OVERLAY_ARGS=()
+if $OVERLAY; then
+  OVERLAY_ARGS=(-v "$WORKDIR/eval_overlay.tar:/overlay.tar:ro" -w /workspace/robofinals)
+  SIM_CMD=(bash -c 'set -e; tar -xf /overlay.tar -C /workspace/robofinals; python -c "import grpc, google.protobuf" 2>/dev/null || python -m pip install --no-cache-dir "grpcio>=1.60" "protobuf>=5"; python -c "import robofinals.distributed.grpc_policy" ; exec "$@"' _ "${SIM_CMD[@]}")
+fi
 X_ARGS=()
-$HEADLESS || X_ARGS=(-e DISPLAY -e XAUTHORITY=/tmp/.Xauthority -v /tmp/.X11-unix:/tmp/.X11-unix -v "${XAUTHORITY:-$HOME/.Xauthority}:/tmp/.Xauthority:ro")
+if ! $HEADLESS; then
+  X_ARGS=(-e DISPLAY -v /tmp/.X11-unix:/tmp/.X11-unix)
+  XAUTH_FILE="${XAUTHORITY:-$HOME/.Xauthority}"
+  if [ -f "$XAUTH_FILE" ]; then
+    X_ARGS+=(-e XAUTHORITY=/tmp/.Xauthority -v "$XAUTH_FILE:/tmp/.Xauthority:ro")
+  else
+    warn "No Xauthority file at $XAUTH_FILE; relying on xhost +local:docker"
+  fi
+fi
 CPU_ARGS=()
 [ -n "$EVAL_CPUSET" ] && CPU_ARGS=(--cpuset-cpus "$EVAL_CPUSET")
 
-run_docker run -d --name ecm-simulator --network "$DOCKER_NET" --gpus all "${CPU_ARGS[@]}" "${X_ARGS[@]}" \
+run_docker run -d --name ecm-simulator --network "$DOCKER_NET" --gpus all "${CPU_ARGS[@]}" "${X_ARGS[@]}" "${OVERLAY_ARGS[@]}" \
   -v "$CONFIG:/cfg/chamber_server.json:ro" -v "$WORKDIR/eval_result:/workspace/robofinals/eval_result" \
   -e ACCEPT_EULA=Y -e OMNI_KIT_ACCEPT_EULA=YES "$EVAL_IMAGE" "${SIM_CMD[@]}"
 
