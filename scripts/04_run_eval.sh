@@ -9,7 +9,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 : "${POLICY_IMAGE:=ecm27-bc:v4}"
 : "${DOCKER_NET:=ecm-net}"
 : "${EVAL_PORT:=50000}"
-: "${EVAL_CPUSET:=0-7}"
+: "${EVAL_CPUSET=0-7}"            # no colon: an explicit empty value disables pinning (.env.example)
 : "${WORKDIR:=$HOME/sim-work}"
 : "${ECM_REPO_COMMIT:=9759226b84e46bb157df43878368c5a8b226f6b5}"
 

@@ -9,6 +9,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 QUAT_SLICES = (slice(3, 7), slice(10, 14))
+WHEEL_JOINTS = [1, 2, 3, 4] + list(range(6, 46))  # wheel1-4 + 40 passive rollers (robofinals/distributed/chamber_schema.py JOINT_NAMES)
+GRIPPER_JOINTS = list(range(65, 77))  # left/right gripper + knuckle + finger joints
 
 
 def quat_refs(tg):  # tg: float tensor [N, H, 20]
@@ -60,7 +62,8 @@ class BCPolicy(nn.Module):
         return self.head(torch.cat(feats, dim=-1)).view(-1, self.horizon, 20)
 
 
-def load_episodes(cache_dir: str, val_frac: float, horizon: int, data_dev: torch.device, quat_canon: bool = True):
+def load_episodes(cache_dir: str, val_frac: float, horizon: int, data_dev: torch.device, quat_canon: bool = True,
+                  ignore_wheels: bool = True, ignore_gripper: bool = False):
     files = sorted(Path(cache_dir).expanduser().glob("*.npz"))
     n_val = math.ceil(val_frac * len(files))
     n_tr = len(files) - n_val
@@ -107,6 +110,15 @@ def load_episodes(cache_dir: str, val_frac: float, horizon: int, data_dev: torch
         print(f"quat refs: {[r.tolist() for r in refs]}")
     s_mean = tr[3].mean(dim=0, keepdim=True)
     s_std = tr[3].std(dim=0, keepdim=True).clamp(min=1e-3)
+    if ignore_wheels:
+        # Wheel/roller angles wrap at +-2pi and carry no task info, but act as a hidden episode clock: v4 with random
+        # wheel angles had 18x the held-out error, and the sim feeds arbitrary ones. Huge std => any value normalises to ~0,
+        # baked into the checkpoint so the policy and eval tools need no change.
+        s_mean[:, WHEEL_JOINTS] = 0.0
+        s_std[:, WHEEL_JOINTS] = 1e6
+    if ignore_gripper:  # copycat guard: v4 leaned on current gripper joints (shuffled -> gripper error 0.04 -> 0.47)
+        s_mean[:, GRIPPER_JOINTS] = 0.0
+        s_std[:, GRIPPER_JOINTS] = 1e6
     a_mean = tr[4].mean(dim=(0, 1), keepdim=True)
     a_std = tr[4].std(dim=(0, 1), keepdim=True).clamp(min=1e-3)
     tr = (*tr[:3], (tr[3] - s_mean) / s_std, (tr[4] - a_mean) / a_std)
@@ -149,6 +161,8 @@ def main():
     p.add_argument("--val_frac", type=float, default=0.1)
     p.add_argument("--data_device", choices=["cuda", "cpu"], default="cuda")
     p.add_argument("--no_quat_canon", action="store_true")
+    p.add_argument("--keep_wheel_state", action="store_true", help="feed wheel/roller angles to the model (v4 behaviour)")
+    p.add_argument("--ignore_gripper_state", action="store_true", help="hide gripper joints from the model (copycat guard)")
     args = p.parse_args()
 
     dev = torch.device("cuda")
@@ -158,7 +172,8 @@ def main():
 
     out_path = Path(args.out).expanduser()
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    tr, va, stats = load_episodes(args.cache, args.val_frac, args.horizon, data_dev, quat_canon=not args.no_quat_canon)
+    tr, va, stats = load_episodes(args.cache, args.val_frac, args.horizon, data_dev, quat_canon=not args.no_quat_canon,
+                                  ignore_wheels=not args.keep_wheel_state, ignore_gripper=args.ignore_gripper_state)
     n_train = len(tr[3])
     val_idx = torch.from_numpy(np.linspace(0, len(va[3]) - 1, min(len(va[3]), 8192), dtype=np.int64)).to(data_dev)
 
