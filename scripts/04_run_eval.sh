@@ -155,9 +155,10 @@ fi
 CPU_ARGS=()
 [ -n "$EVAL_CPUSET" ] && CPU_ARGS=(--cpuset-cpus "$EVAL_CPUSET")
 
+# The image ENTRYPOINT is /bin/bash, which would turn our command into "bash bash ..."; --entrypoint "" runs SIM_CMD as written.
 run_docker run -d --name ecm-simulator --network "$DOCKER_NET" --gpus all "${CPU_ARGS[@]}" "${X_ARGS[@]}" "${OVERLAY_ARGS[@]}" \
   -v "$CONFIG:/cfg/chamber_server.json:ro" -v "$WORKDIR/eval_result:/workspace/robofinals/eval_result" \
-  -e ACCEPT_EULA=Y -e OMNI_KIT_ACCEPT_EULA=YES "$EVAL_IMAGE" "${SIM_CMD[@]}"
+  -e ACCEPT_EULA=Y -e OMNI_KIT_ACCEPT_EULA=YES --entrypoint "" "$EVAL_IMAGE" "${SIM_CMD[@]}"
 
 # 4. Wait up to 20 min for simulator readiness
 if ! $DRY_RUN; then
