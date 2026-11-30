@@ -44,22 +44,38 @@ def rand_shift(x, pad=4):
 
 
 class BCPolicy(nn.Module):
-    def __init__(self, horizon: int):
+    def __init__(self, horizon: int, hist: int = 0):
         super().__init__()
         self.horizon = horizon
+        self.hist = hist  # number of past first-person frames (fp_hist); 0 = single-frame model (v0-v5)
         self.fp_enc = make_cnn()
         self.lh_enc = make_cnn()
         self.rh_enc = make_cnn()
         self.state_mlp = nn.Sequential(nn.Linear(77, 128), nn.ReLU(inplace=True))
-        self.head = nn.Sequential(nn.Linear(512, 512), nn.ReLU(inplace=True), nn.Linear(512, horizon * 20))
+        self.head = nn.Sequential(nn.Linear(512 + 128 * hist, 512), nn.ReLU(inplace=True), nn.Linear(512, horizon * 20))
 
-    def forward(self, fp, lh, rh, state, aug: bool = False):
+    def forward(self, fp, lh, rh, state, aug: bool = False, fp_hist=None):
+        # fp_hist: uint8 [B, hist, 3, H, W], past first-person frames (oldest last is fine; order must match training)
         imgs = [fp.float() / 255.0, lh.float() / 255.0, rh.float() / 255.0]
         if aug:
             imgs = [rand_shift(im) for im in imgs]
         feats = [enc(im).mean(dim=(-2, -1)) for enc, im in zip((self.fp_enc, self.lh_enc, self.rh_enc), imgs)]
         feats.append(self.state_mlp(state))
+        if self.hist:
+            if fp_hist is None:  # tools without history (demo_compare etc.): treat the past as the present
+                fp_hist = fp.unsqueeze(1).expand(-1, self.hist, -1, -1, -1)
+            h = fp_hist.flatten(0, 1).float() / 255.0
+            if aug:
+                h = rand_shift(h)
+            feats.append(self.fp_enc(h).mean(dim=(-2, -1)).reshape(fp.shape[0], -1))
         return self.head(torch.cat(feats, dim=-1)).view(-1, self.horizon, 20)
+
+
+def hist_frames(fp, ep_start, idx, ks):
+    if not ks:
+        return None
+    start = ep_start[idx]
+    return torch.stack([fp[torch.maximum(idx - k, start)] for k in ks], dim=1)
 
 
 def load_episodes(cache_dir: str, val_frac: float, horizon: int, data_dev: torch.device, quat_canon: bool = True,
@@ -68,12 +84,16 @@ def load_episodes(cache_dir: str, val_frac: float, horizon: int, data_dev: torch
     n_val = math.ceil(val_frac * len(files))
     n_tr = len(files) - n_val
     offs = np.arange(horizon)[None, :]
+    strides = set()
 
     def pack(ep_files):
         counts = []
         for f in ep_files:
             with np.load(f) as d:
-                counts.append(len(d["idx"]))
+                idx = d["idx"]
+                counts.append(len(idx))
+                if len(idx) >= 2:
+                    strides.add(int(idx[1] - idx[0]))
         n = sum(counts)
         with np.load(ep_files[0]) as d:
             _, fp_h, fp_w, _ = d["fp"].shape
@@ -85,6 +105,7 @@ def load_episodes(cache_dir: str, val_frac: float, horizon: int, data_dev: torch
         rh = torch.empty((n, 3, rh_h, rh_w), dtype=torch.uint8, device=data_dev)
         st = torch.empty((n, 77), dtype=torch.float32, device=data_dev)
         tg = torch.empty((n, horizon, 20), dtype=torch.float32, device=data_dev)
+        ep_start = torch.empty((n,), dtype=torch.int64, device=data_dev)
 
         a = 0
         for f, cnt in zip(ep_files, counts):
@@ -97,11 +118,14 @@ def load_episodes(cache_dir: str, val_frac: float, horizon: int, data_dev: torch
                 act = d["action_full"]
                 g = np.clip(d["idx"][:, None] + offs, 0, len(act) - 1)
                 tg[a:b] = torch.from_numpy(act[g])
+            ep_start[a:b] = a
             a = b
-        return fp, lh, rh, st, tg
+        return fp, lh, rh, st, tg, ep_start
 
     tr = pack(files[:n_tr])
     va = pack(files[n_tr:])
+    assert len(strides) == 1, f"Expected uniform cache stride, got {strides}"
+    stride = next(iter(strides))
     print(f"loaded train={len(tr[3])} val={len(va[3])} frames from {len(files)} files on {data_dev}")
     if quat_canon:
         refs = quat_refs(tr[4])
@@ -121,16 +145,16 @@ def load_episodes(cache_dir: str, val_frac: float, horizon: int, data_dev: torch
         s_std[:, GRIPPER_JOINTS] = 1e6
     a_mean = tr[4].mean(dim=(0, 1), keepdim=True)
     a_std = tr[4].std(dim=(0, 1), keepdim=True).clamp(min=1e-3)
-    tr = (*tr[:3], (tr[3] - s_mean) / s_std, (tr[4] - a_mean) / a_std)
-    va = (*va[:3], (va[3] - s_mean) / s_std, (va[4] - a_mean) / a_std)
+    tr = (*tr[:3], (tr[3] - s_mean) / s_std, (tr[4] - a_mean) / a_std, tr[5])
+    va = (*va[:3], (va[3] - s_mean) / s_std, (va[4] - a_mean) / a_std, va[5])
     stats = {"state_mean": s_mean.cpu(), "state_std": s_std.cpu(), "act_mean": a_mean.cpu(), "act_std": a_std.cpu()}
     if quat_canon:
         stats["quat_refs"] = torch.stack(refs).cpu()
-    return tr, va, stats
+    return tr, va, stats, stride
 
 
 @torch.no_grad()
-def eval_val(model, va, val_idx, bs: int, dev: torch.device, amp_dtype: torch.dtype):
+def eval_val(model, va, val_idx, bs: int, dev: torch.device, amp_dtype: torch.dtype, ks=()):
     model.eval()
     n = len(val_idx)
     losses, total = 0.0, 0
@@ -141,8 +165,11 @@ def eval_val(model, va, val_idx, bs: int, dev: torch.device, amp_dtype: torch.dt
         rh = va[2][idx].to(dev, non_blocking=True)
         st = va[3][idx].to(dev, non_blocking=True)
         tg = va[4][idx].to(dev, non_blocking=True)
+        fp_hist = hist_frames(va[0], va[5], idx, ks)
+        if fp_hist is not None:
+            fp_hist = fp_hist.to(dev, non_blocking=True)
         with torch.amp.autocast("cuda", dtype=amp_dtype):
-            pred = model(fp, lh, rh, st, aug=False)
+            pred = model(fp, lh, rh, st, aug=False, fp_hist=fp_hist)
             loss = F.smooth_l1_loss(pred, tg)
         losses += loss.item() * len(idx)
         total += len(idx)
@@ -163,8 +190,10 @@ def main():
     p.add_argument("--no_quat_canon", action="store_true")
     p.add_argument("--keep_wheel_state", action="store_true", help="feed wheel/roller angles to the model (v4 behaviour)")
     p.add_argument("--ignore_gripper_state", action="store_true", help="hide gripper joints from the model (copycat guard)")
+    p.add_argument("--hist_sec", type=str, default="", help="comma-separated past frame offsets in seconds, e.g. 2,4")
     args = p.parse_args()
 
+    hist_sec = [float(s) for s in args.hist_sec.split(",") if s.strip()]
     dev = torch.device("cuda")
     data_dev = torch.device(args.data_device)
     amp_dtype = torch.bfloat16 if torch.cuda.get_device_capability()[0] >= 8 else torch.float16
@@ -172,12 +201,14 @@ def main():
 
     out_path = Path(args.out).expanduser()
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    tr, va, stats = load_episodes(args.cache, args.val_frac, args.horizon, data_dev, quat_canon=not args.no_quat_canon,
-                                  ignore_wheels=not args.keep_wheel_state, ignore_gripper=args.ignore_gripper_state)
+    tr, va, stats, stride = load_episodes(args.cache, args.val_frac, args.horizon, data_dev, quat_canon=not args.no_quat_canon,
+                                          ignore_wheels=not args.keep_wheel_state, ignore_gripper=args.ignore_gripper_state)
+    ks = [max(1, round(s * 30 / stride)) for s in hist_sec]
+    print(f"history: sec={hist_sec} rows_back={ks} stride={stride}")
     n_train = len(tr[3])
     val_idx = torch.from_numpy(np.linspace(0, len(va[3]) - 1, min(len(va[3]), 8192), dtype=np.int64)).to(data_dev)
 
-    model = BCPolicy(args.horizon).to(dev)
+    model = BCPolicy(args.horizon, hist=len(hist_sec)).to(dev)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     scaler = torch.amp.GradScaler("cuda", enabled=(amp_dtype == torch.float16))
     budget = args.minutes * 60.0
@@ -198,10 +229,13 @@ def main():
         rh = tr[2][idx].to(dev, non_blocking=True)
         st = tr[3][idx].to(dev, non_blocking=True)
         tg = tr[4][idx].to(dev, non_blocking=True)
+        fp_hist = hist_frames(tr[0], tr[5], idx, ks)
+        if fp_hist is not None:
+            fp_hist = fp_hist.to(dev, non_blocking=True)
 
         opt.zero_grad(set_to_none=True)
         with torch.amp.autocast("cuda", dtype=amp_dtype):
-            pred = model(fp, lh, rh, st, aug=True)
+            pred = model(fp, lh, rh, st, aug=True, fp_hist=fp_hist)
             loss = F.smooth_l1_loss(pred, tg)
         scaler.scale(loss).backward()
         scaler.unscale_(opt)
@@ -216,10 +250,10 @@ def main():
 
         now = time.monotonic()
         if now - last_log >= 60.0 or now - t0 >= budget:
-            val_loss = eval_val(model, va, val_idx, args.bs, dev, amp_dtype)
+            val_loss = eval_val(model, va, val_idx, args.bs, dev, amp_dtype, ks)
             if val_loss < best_val:
                 best_val = val_loss
-                torch.save({"state_dict": model.state_dict(), "stats": stats, "args": vars(args), "horizon": args.horizon}, out_path)
+                torch.save({"state_dict": model.state_dict(), "stats": stats, "args": vars(args), "horizon": args.horizon, "hist_sec": hist_sec, "stride": stride}, out_path)
             print(f"step={step} sps={samples / (now - t0):.1f} train_loss={tr_loss_acc / tr_count:.4f} val_loss={val_loss:.4f}", flush=True)
             tr_loss_acc = tr_count = 0.0
             last_log = now

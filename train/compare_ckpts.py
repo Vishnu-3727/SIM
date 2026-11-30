@@ -7,7 +7,7 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from train_bc import BCPolicy, QUAT_SLICES
+from train_bc import BCPolicy, QUAT_SLICES, hist_frames
 
 
 def select_episodes(cache_dir: str, episodes, exclude_dirs, last_frac: float):
@@ -26,16 +26,26 @@ def select_episodes(cache_dir: str, episodes, exclude_dirs, last_frac: float):
 
 
 def load_data(ep_files):
-    fps, lhs, rhs, sts, acts, idxs = [], [], [], [], [], []
+    fps, lhs, rhs, sts, acts, idxs, ep_starts = [], [], [], [], [], [], []
+    strides = set()
+    a = 0
     for f in ep_files:
         with np.load(f) as d:
+            idx = d["idx"]
+            cnt = len(idx)
+            if cnt >= 2:
+                strides.add(int(idx[1] - idx[0]))
             fps.append(torch.from_numpy(d["fp"]).permute(0, 3, 1, 2))
             lhs.append(torch.from_numpy(d["lh"]).permute(0, 3, 1, 2))
             rhs.append(torch.from_numpy(d["rh"]).permute(0, 3, 1, 2))
             sts.append(torch.from_numpy(d["state"]))
             acts.append(d["action_full"])
-            idxs.append(d["idx"])
-    return torch.cat(fps), torch.cat(lhs), torch.cat(rhs), torch.cat(sts), acts, idxs
+            idxs.append(idx)
+            ep_starts.append(torch.full((cnt,), a, dtype=torch.int64))
+            a += cnt
+    assert len(strides) == 1, f"Expected uniform cache stride, got {strides}"
+    stride = next(iter(strides))
+    return torch.cat(fps), torch.cat(lhs), torch.cat(rhs), torch.cat(sts), acts, idxs, torch.cat(ep_starts), stride
 
 
 def make_targets(acts, idxs, horizon: int) -> torch.Tensor:
@@ -59,9 +69,11 @@ def summarize(s0: float, sa: float, sl: float, sr: float, sg: float, sb: float, 
 
 
 @torch.no_grad()
-def eval_ckpt(ckpt, fp, lh, rh, st, tg, bs: int, dev: torch.device):
+def eval_ckpt(ckpt, fp, lh, rh, st, ep_start, stride: int, tg, bs: int, dev: torch.device):
     horizon = int(ckpt["horizon"])
-    model = BCPolicy(horizon).to(dev)
+    hist_sec = ckpt.get("hist_sec", [])
+    ks = [max(1, round(s * 30 / stride)) for s in hist_sec]
+    model = BCPolicy(horizon, hist=len(hist_sec)).to(dev)
     model.load_state_dict(ckpt["state_dict"])
     model.eval()
     stats = ckpt["stats"]
@@ -72,8 +84,12 @@ def eval_ckpt(ckpt, fp, lh, rh, st, tg, bs: int, dev: torch.device):
     s0 = sa = sl = sr = sg = sb = 0.0
     for i in range(0, n, bs):
         j = min(i + bs, n)
+        r = torch.arange(i, j, dtype=torch.int64)
+        fp_hist = hist_frames(fp, ep_start, r, ks)
+        if fp_hist is not None:
+            fp_hist = fp_hist.to(dev)
         b_st = (st[i:j].to(dev) - s_mean) / s_std
-        pred = model(fp[i:j].to(dev), lh[i:j].to(dev), rh[i:j].to(dev), b_st, aug=False) * a_std + a_mean
+        pred = model(fp[i:j].to(dev), lh[i:j].to(dev), rh[i:j].to(dev), b_st, aug=False, fp_hist=fp_hist) * a_std + a_mean
         err = abs_err_quat_inv(pred, tg[i:j].to(dev))
         err0 = err[:, 0, :]
         sa += err.sum().item()
@@ -109,7 +125,7 @@ def main():
 
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     ep_files = select_episodes(args.cache, args.episodes, args.exclude_dir, args.last_frac)
-    fp, lh, rh, st, acts, idxs = load_data(ep_files)
+    fp, lh, rh, st, acts, idxs, ep_start, stride = load_data(ep_files)
 
     targets = {}
     rows = []
@@ -121,7 +137,7 @@ def main():
             first_h = h
         if h not in targets:
             targets[h] = make_targets(acts, idxs, h)
-        rows.append((Path(ckpt_path).name, *eval_ckpt(ckpt, fp, lh, rh, st, targets[h], args.bs, dev)))
+        rows.append((Path(ckpt_path).name, *eval_ckpt(ckpt, fp, lh, rh, st, ep_start, stride, targets[h], args.bs, dev)))
 
     rows.append(("mean-action", *eval_mean_baseline(acts, targets[first_h])))
 

@@ -1,3 +1,4 @@
+from collections import deque
 import os
 import cv2
 import grpc
@@ -27,7 +28,11 @@ class LearnedPolicy:
         torch.set_num_threads(4)
         path = os.environ.get("ECM27_MODEL", "/app/model.pt")
         ckpt = torch.load(path, map_location="cpu", weights_only=False)
-        self.model = BCPolicy(ckpt["horizon"])
+        self.hist_sec = list(ckpt.get("hist_sec", []))
+        self._hist_steps = [round(s / 0.02) for s in self.hist_sec]
+        self._buf_len = max(self._hist_steps, default=0) + 1
+        self._buf = {}
+        self.model = BCPolicy(ckpt["horizon"], hist=len(self.hist_sec))
         self.model.load_state_dict(ckpt["state_dict"])
         self.model.eval()
         stats = ckpt["stats"]
@@ -36,19 +41,34 @@ class LearnedPolicy:
         self.act_mean = stats["act_mean"].float()
         self.act_std = stats["act_std"].float()
         self.wheel_deadband = float(os.environ.get("ECM27_WHEEL_DEADBAND", "0.08"))
-        print(f"Loaded {path} (horizon={ckpt['horizon']}, threads={torch.get_num_threads()}, wheel_deadband={self.wheel_deadband})", flush=True)
+        print(f"Loaded {path} (horizon={ckpt['horizon']}, hist_sec={self.hist_sec}, threads={torch.get_num_threads()}, wheel_deadband={self.wheel_deadband})", flush=True)
     def reset(self, env_index):
-        pass
+        self._buf.pop(env_index, None)
     def act(self, observations):
         if not observations:
             return np.zeros((0, 20), dtype=np.float32)
-        fp = _prep_imgs(observations, "first_person_camera_rgb", (128, 96))
+        fp_frames = [cv2.resize(o["first_person_camera_rgb"], (128, 96), interpolation=cv2.INTER_AREA) for o in observations]
+        fp = torch.from_numpy(np.ascontiguousarray(np.stack(fp_frames).transpose(0, 3, 1, 2)))
+        for i, frame in enumerate(fp_frames):
+            buf = self._buf.get(i)
+            if buf is None:
+                buf = deque(maxlen=self._buf_len)
+                self._buf[i] = buf
+            buf.append(frame)
+        if self._hist_steps:
+            hist_arr = np.stack([
+                np.stack([self._buf[i][-1 - steps] if len(self._buf[i]) > steps else self._buf[i][0] for steps in self._hist_steps])
+                for i in range(len(fp_frames))
+            ])
+            fp_hist = torch.from_numpy(np.ascontiguousarray(hist_arr.transpose(0, 1, 4, 2, 3)))
+        else:
+            fp_hist = None
         lh = _prep_imgs(observations, "left_hand_camera_rgb", (64, 64))
         rh = _prep_imgs(observations, "right_hand_camera_rgb", (64, 64))
         joint_pos = torch.from_numpy(np.stack([o["joint_pos"] for o in observations])).float()
         state = (joint_pos - self.state_mean) / self.state_std
         with torch.inference_mode():
-            pred = self.model(fp, lh, rh, state, aug=False)
+            pred = self.model(fp, lh, rh, state, aug=False, fp_hist=fp_hist)
             act = (pred[:, 0, :] * self.act_std[0, 0] + self.act_mean[0, 0]).numpy()
         act = np.nan_to_num(act, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32, copy=False)
         # Arm targets limited to the box all 373 demos stayed in (min/max of action_full, +-5 cm): run 4 fell after a burst
