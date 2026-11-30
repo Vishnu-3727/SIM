@@ -19,9 +19,10 @@ def rand_shift(x, pad=4):
 
 
 class BCPolicy(nn.Module):
-    def __init__(self, horizon: int, hist: int = 0):
+    def __init__(self, horizon: int, hist: int = 0, grip_bce: bool = False):
         super().__init__()
         self.horizon = horizon
+        self.grip_bce = grip_bce  # gripper dims 14:16 are open/close logits (>0 = close), not regressed values
         self.hist = hist  # number of past first-person frames (fp_hist); 0 = single-frame model (v0-v5)
         self.fp_enc = make_cnn()
         self.lh_enc = make_cnn()
@@ -44,3 +45,10 @@ class BCPolicy(nn.Module):
                 h = rand_shift(h)
             feats.append(self.fp_enc(h).mean(dim=(-2, -1)).reshape(fp.shape[0], -1))
         return self.head(torch.cat(feats, dim=-1)).view(-1, self.horizon, 20)
+
+    def decode(self, pred, stats):
+        # normalised model output [B, H, 20] -> raw actions; the ONE place that turns predictions into commands
+        act = pred * stats["act_std"].to(pred.device) + stats["act_mean"].to(pred.device)
+        if self.grip_bce:
+            act[..., 14:16] = torch.where(pred[..., 14:16] > 0, -1.0, 1.0)  # demo grippers are exactly +-1; negative closes
+        return act

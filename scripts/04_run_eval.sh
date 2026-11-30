@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: scripts/04_run_eval.sh [--config FILE] [--keep] [--window] [--headless-xvfb] [--dry-run]
 # Runs the official evaluator simulator and policy containers together and collects results.
-# Env: ECM27_WHEEL_DEADBAND=<float> overrides the policy's wheel deadband (default 0.08) for this run.
+# Env: any ECM27_* variable (e.g. ECM27_WHEEL_DEADBAND=0.12, ECM27_TEMPORAL_ENSEMBLE=0) is forwarded to the policy container.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 [ -f "$ROOT/.env" ] && set -a && . "$ROOT/.env" && set +a
@@ -185,9 +185,10 @@ fi
 
 # 5. Start policy container in foreground
 POLICY_ENV=(-e "ECM27_EVAL_ENDPOINT=ecm-simulator:$EVAL_PORT")
-if [ -n "${ECM27_WHEEL_DEADBAND:-}" ]; then
-  POLICY_ENV+=(-e "ECM27_WHEEL_DEADBAND=$ECM27_WHEEL_DEADBAND")
-fi
+# Forward the policy knobs (ECM27_WHEEL_DEADBAND, ECM27_TEMPORAL_ENSEMBLE, ECM27_TE_M, ...) set on the host.
+while IFS='=' read -r name _; do
+  [ "$name" != ECM27_EVAL_ENDPOINT ] && POLICY_ENV+=(-e "$name")
+done < <(env | grep -E '^ECM27_[A-Z_]+=' || true)
 if $DRY_RUN; then
   run_docker run --name ecm-policy --network "$DOCKER_NET" "${POLICY_ENV[@]}" "$POLICY_IMAGE"
 else

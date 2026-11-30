@@ -32,18 +32,23 @@ class LearnedPolicy:
         self._hist_steps = [round(s / 0.02) for s in self.hist_sec]
         self._buf_len = max(self._hist_steps, default=0) + 1
         self._buf = {}
-        self.model = BCPolicy(ckpt["horizon"], hist=len(self.hist_sec))
+        self._step = {}
+        self._chunks = {}
+        grip_bce = ckpt.get("grip_bce", False)
+        self.model = BCPolicy(ckpt["horizon"], hist=len(self.hist_sec), grip_bce=grip_bce)
         self.model.load_state_dict(ckpt["state_dict"])
         self.model.eval()
-        stats = ckpt["stats"]
-        self.state_mean = stats["state_mean"].float()
-        self.state_std = stats["state_std"].float()
-        self.act_mean = stats["act_mean"].float()
-        self.act_std = stats["act_std"].float()
+        self.stats = ckpt["stats"]
+        self.state_mean = self.stats["state_mean"].float()
+        self.state_std = self.stats["state_std"].float()
         self.wheel_deadband = float(os.environ.get("ECM27_WHEEL_DEADBAND", "0.08"))
-        print(f"Loaded {path} (horizon={ckpt['horizon']}, hist_sec={self.hist_sec}, threads={torch.get_num_threads()}, wheel_deadband={self.wheel_deadband})", flush=True)
+        self.te_enabled = os.environ.get("ECM27_TEMPORAL_ENSEMBLE") != "0"
+        self.te_m = float(os.environ.get("ECM27_TE_M", "0.01"))
+        print(f"Loaded {path} (horizon={ckpt['horizon']}, hist_sec={self.hist_sec}, grip_bce={grip_bce}, threads={torch.get_num_threads()}, wheel_deadband={self.wheel_deadband}, temporal_ensemble={self.te_enabled}, te_m={self.te_m})", flush=True)
     def reset(self, env_index):
         self._buf.pop(env_index, None)
+        self._step.pop(env_index, None)
+        self._chunks.pop(env_index, None)
     def act(self, observations):
         if not observations:
             return np.zeros((0, 20), dtype=np.float32)
@@ -69,7 +74,22 @@ class LearnedPolicy:
         state = (joint_pos - self.state_mean) / self.state_std
         with torch.inference_mode():
             pred = self.model(fp, lh, rh, state, aug=False, fp_hist=fp_hist)
-            act = (pred[:, 0, :] * self.act_std[0, 0] + self.act_mean[0, 0]).numpy()
+            chunks = self.model.decode(pred, self.stats).numpy().astype(np.float32, copy=False)
+        if self.te_enabled:
+            H = chunks.shape[1]
+            act = np.empty((len(observations), chunks.shape[2]), dtype=np.float32)
+            for i, chunk_i in enumerate(chunks):
+                k = self._step.get(i, 0)
+                q = self._chunks.setdefault(i, deque())
+                q.append((k, chunk_i))
+                while q and int(round((k - q[0][0]) * 0.02 * 30)) >= H:
+                    q.popleft()
+                vals = np.stack([c[int(round((k - k0) * 0.02 * 30))] for k0, c in q])
+                w = np.exp(-self.te_m * np.arange(len(q), dtype=np.float32))[:, None]
+                act[i] = (vals * w).sum(axis=0) / w.sum()
+                self._step[i] = k + 1
+        else:
+            act = chunks[:, 0, :].copy()
         act = np.nan_to_num(act, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32, copy=False)
         # Arm targets limited to the box all 373 demos stayed in (min/max of action_full, +-5 cm): run 4 fell after a burst
         # sent both arms to x=-0.3 (behind the robot), which no demo ever did.

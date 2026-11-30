@@ -73,12 +73,11 @@ def eval_ckpt(ckpt, fp, lh, rh, st, ep_start, stride: int, tg, bs: int, dev: tor
     horizon = int(ckpt["horizon"])
     hist_sec = ckpt.get("hist_sec", [])
     ks = [max(1, round(s * 30 / stride)) for s in hist_sec]
-    model = BCPolicy(horizon, hist=len(hist_sec)).to(dev)
+    model = BCPolicy(horizon, hist=len(hist_sec), grip_bce=ckpt.get("grip_bce", False)).to(dev)
     model.load_state_dict(ckpt["state_dict"])
     model.eval()
     stats = ckpt["stats"]
     s_mean, s_std = stats["state_mean"].to(dev), stats["state_std"].to(dev)
-    a_mean, a_std = stats["act_mean"].to(dev), stats["act_std"].to(dev)
 
     n = len(st)
     s0 = sa = sl = sr = sg = sb = 0.0
@@ -89,7 +88,7 @@ def eval_ckpt(ckpt, fp, lh, rh, st, ep_start, stride: int, tg, bs: int, dev: tor
         if fp_hist is not None:
             fp_hist = fp_hist.to(dev)
         b_st = (st[i:j].to(dev) - s_mean) / s_std
-        pred = model(fp[i:j].to(dev), lh[i:j].to(dev), rh[i:j].to(dev), b_st, aug=False, fp_hist=fp_hist) * a_std + a_mean
+        pred = model.decode(model(fp[i:j].to(dev), lh[i:j].to(dev), rh[i:j].to(dev), b_st, aug=False, fp_hist=fp_hist), stats)
         err = abs_err_quat_inv(pred, tg[i:j].to(dev))
         err0 = err[:, 0, :]
         sa += err.sum().item()

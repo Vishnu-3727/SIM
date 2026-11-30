@@ -44,9 +44,10 @@ def rand_shift(x, pad=4):
 
 
 class BCPolicy(nn.Module):
-    def __init__(self, horizon: int, hist: int = 0):
+    def __init__(self, horizon: int, hist: int = 0, grip_bce: bool = False):
         super().__init__()
         self.horizon = horizon
+        self.grip_bce = grip_bce  # gripper dims 14:16 are open/close logits (>0 = close), not regressed values
         self.hist = hist  # number of past first-person frames (fp_hist); 0 = single-frame model (v0-v5)
         self.fp_enc = make_cnn()
         self.lh_enc = make_cnn()
@@ -69,6 +70,13 @@ class BCPolicy(nn.Module):
                 h = rand_shift(h)
             feats.append(self.fp_enc(h).mean(dim=(-2, -1)).reshape(fp.shape[0], -1))
         return self.head(torch.cat(feats, dim=-1)).view(-1, self.horizon, 20)
+
+    def decode(self, pred, stats):
+        # normalised model output [B, H, 20] -> raw actions; the ONE place that turns predictions into commands
+        act = pred * stats["act_std"].to(pred.device) + stats["act_mean"].to(pred.device)
+        if self.grip_bce:
+            act[..., 14:16] = torch.where(pred[..., 14:16] > 0, -1.0, 1.0)  # demo grippers are exactly +-1; negative closes
+        return act
 
 
 def hist_frames(fp, ep_start, idx, ks):
@@ -153,8 +161,18 @@ def load_episodes(cache_dir: str, val_frac: float, horizon: int, data_dev: torch
     return tr, va, stats, stride
 
 
+def bc_loss(pred, tg, grip_bce, a_mean, a_std):
+    pred = pred.float()
+    tg = tg.float()
+    if not grip_bce:
+        return F.smooth_l1_loss(pred, tg)
+    reg = F.smooth_l1_loss(torch.cat([pred[..., :14], pred[..., 16:]], -1), torch.cat([tg[..., :14], tg[..., 16:]], -1))
+    closed = ((tg[..., 14:16] * a_std[..., 14:16] + a_mean[..., 14:16]) < 0).float()  # tg is normalised; raw gripper <0 means closed
+    return reg + F.binary_cross_entropy_with_logits(pred[..., 14:16], closed)
+
+
 @torch.no_grad()
-def eval_val(model, va, val_idx, bs: int, dev: torch.device, amp_dtype: torch.dtype, ks=()):
+def eval_val(model, va, val_idx, bs: int, dev: torch.device, amp_dtype: torch.dtype, ks=(), grip_bce: bool = False, a_mean=None, a_std=None):
     model.eval()
     n = len(val_idx)
     losses, total = 0.0, 0
@@ -170,7 +188,7 @@ def eval_val(model, va, val_idx, bs: int, dev: torch.device, amp_dtype: torch.dt
             fp_hist = fp_hist.to(dev, non_blocking=True)
         with torch.amp.autocast("cuda", dtype=amp_dtype):
             pred = model(fp, lh, rh, st, aug=False, fp_hist=fp_hist)
-            loss = F.smooth_l1_loss(pred, tg)
+            loss = bc_loss(pred, tg, grip_bce, a_mean, a_std)
         losses += loss.item() * len(idx)
         total += len(idx)
     model.train()
@@ -191,6 +209,7 @@ def main():
     p.add_argument("--keep_wheel_state", action="store_true", help="feed wheel/roller angles to the model (v4 behaviour)")
     p.add_argument("--ignore_gripper_state", action="store_true", help="hide gripper joints from the model (copycat guard)")
     p.add_argument("--hist_sec", type=str, default="", help="comma-separated past frame offsets in seconds, e.g. 2,4")
+    p.add_argument("--grip_bce", action="store_true")
     args = p.parse_args()
 
     hist_sec = [float(s) for s in args.hist_sec.split(",") if s.strip()]
@@ -203,12 +222,13 @@ def main():
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tr, va, stats, stride = load_episodes(args.cache, args.val_frac, args.horizon, data_dev, quat_canon=not args.no_quat_canon,
                                           ignore_wheels=not args.keep_wheel_state, ignore_gripper=args.ignore_gripper_state)
+    a_mean, a_std = stats["act_mean"].to(dev), stats["act_std"].to(dev)
     ks = [max(1, round(s * 30 / stride)) for s in hist_sec]
     print(f"history: sec={hist_sec} rows_back={ks} stride={stride}")
     n_train = len(tr[3])
     val_idx = torch.from_numpy(np.linspace(0, len(va[3]) - 1, min(len(va[3]), 8192), dtype=np.int64)).to(data_dev)
 
-    model = BCPolicy(args.horizon, hist=len(hist_sec)).to(dev)
+    model = BCPolicy(args.horizon, hist=len(hist_sec), grip_bce=args.grip_bce).to(dev)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     scaler = torch.amp.GradScaler("cuda", enabled=(amp_dtype == torch.float16))
     budget = args.minutes * 60.0
@@ -236,7 +256,7 @@ def main():
         opt.zero_grad(set_to_none=True)
         with torch.amp.autocast("cuda", dtype=amp_dtype):
             pred = model(fp, lh, rh, st, aug=True, fp_hist=fp_hist)
-            loss = F.smooth_l1_loss(pred, tg)
+            loss = bc_loss(pred, tg, args.grip_bce, a_mean, a_std)
         scaler.scale(loss).backward()
         scaler.unscale_(opt)
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -250,10 +270,10 @@ def main():
 
         now = time.monotonic()
         if now - last_log >= 60.0 or now - t0 >= budget:
-            val_loss = eval_val(model, va, val_idx, args.bs, dev, amp_dtype, ks)
+            val_loss = eval_val(model, va, val_idx, args.bs, dev, amp_dtype, ks, args.grip_bce, a_mean, a_std)
             if val_loss < best_val:
                 best_val = val_loss
-                torch.save({"state_dict": model.state_dict(), "stats": stats, "args": vars(args), "horizon": args.horizon, "hist_sec": hist_sec, "stride": stride}, out_path)
+                torch.save({"state_dict": model.state_dict(), "stats": stats, "args": vars(args), "horizon": args.horizon, "hist_sec": hist_sec, "stride": stride, "grip_bce": args.grip_bce}, out_path)
             print(f"step={step} sps={samples / (now - t0):.1f} train_loss={tr_loss_acc / tr_count:.4f} val_loss={val_loss:.4f}", flush=True)
             tr_loss_acc = tr_count = 0.0
             last_log = now
