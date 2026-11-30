@@ -6,7 +6,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 [ -f "$ROOT/.env" ] && set -a && . "$ROOT/.env" && set +a
 : "${EVAL_IMAGE:=robofinals:ecm2027-chamber-service-1fd0e3ea9}"
-: "${POLICY_IMAGE:=ecm27-bc:v4}"
+: "${POLICY_IMAGE:=ecm27-bc:v5}"
 : "${DOCKER_NET:=ecm-net}"
 : "${EVAL_PORT:=50000}"
 : "${EVAL_CPUSET=0-7}"            # no colon: an explicit empty value disables pinning (.env.example)
@@ -157,9 +157,12 @@ fi
 CPU_ARGS=()
 [ -n "$EVAL_CPUSET" ] && CPU_ARGS=(--cpuset-cpus "$EVAL_CPUSET")
 
+# Named volume keeps Isaac's compiled-shader cache between runs (Docker seeds it from the image on first use); one per image.
+KIT_CACHE_VOL="ecm-kit-cache-$(printf '%s' "$EVAL_IMAGE" | tr -c 'a-zA-Z0-9_.-' '-')"
 # The image ENTRYPOINT is /bin/bash, which would turn our command into "bash bash ..."; --entrypoint "" runs SIM_CMD as written.
 run_docker run -d --name ecm-simulator --network "$DOCKER_NET" --gpus all "${CPU_ARGS[@]}" "${X_ARGS[@]}" "${OVERLAY_ARGS[@]}" \
   -v "$CONFIG:/cfg/chamber_server.json:ro" -v "$WORKDIR/eval_result:/workspace/robofinals/eval_result" \
+  -v "$KIT_CACHE_VOL:/opt/conda/envs/robofinals/lib/python3.12/site-packages/isaacsim/kit/cache" \
   -e ACCEPT_EULA=Y -e OMNI_KIT_ACCEPT_EULA=YES --entrypoint "" "$EVAL_IMAGE" "${SIM_CMD[@]}"
 
 # 4. Wait up to 20 min for simulator readiness

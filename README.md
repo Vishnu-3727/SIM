@@ -19,7 +19,7 @@ cp .env.example .env            # set WORKDIR to a disk with >= 100 GB free
 ./scripts/00_check_pc.sh        # read-only audit; fix every [FAIL]
 ./scripts/01_install_prereqs.sh --dry-run   # then without --dry-run; log out/in afterwards
 ./scripts/02_fetch_evaluator_image.sh       # ~15 GB download, sha256-verified, loads ~53 GB image
-./scripts/03_build_policy_image.sh          # builds ecm27-bc:v4 from ./policy (offline smoke test included)
+./scripts/03_build_policy_image.sh          # builds ecm27-bc:v5 from ./policy (offline smoke test included)
 ./scripts/04_run_eval.sh                    # simulator + policy; Ctrl+C to stop; results in $WORKDIR/eval_result
 ```
 
@@ -42,9 +42,11 @@ tools/     mock_eval.py (fake evaluator, no simulator) · episode_preview.sh (re
 - **Known issue:** the only public evaluator image (`1fd0e3ea9`) is older than the gRPC interface our policy uses.
   `04` detects this and overlays the newer official code into the simulator container — a workaround, untested
   until the image is loaded on the PC. If `04` fails at startup, send `$WORKDIR/eval_result/simulator.log` back.
-- Image `ecm27-bc:v4` = v4 weights + wheel deadband (stops base creep; knob in RUN_GUIDE §3). The v4 weights (150 min on a Kaggle
-  T4, all 373 episodes, every 8th frame, quaternion-sign fix) are a baseline, not a tuned competition
-  policy. It has never run in the real simulator; held-out step-0 action error 0.041 (v2 0.043, v1 0.053, v0 0.078, predict-the-mean 0.177).
+- Image `ecm27-bc:v5` = v5 weights (Kaggle, all 373 episodes, every 8th frame; wheel/roller angles and gripper joints hidden
+  from the model) + wheel deadband + arm targets kept inside the demos' range. **Ran in the real simulator on the laptop
+  (2026-11-30): 1/13** (lid lifted at 22.5 s, gripper closes, stays at the chamber ~4 min, then a bad burst tipped it over;
+  the range clamp now blocks that burst). Earlier models: v4 0/13 (used wheel angles as a clock), v4 patched 1/13 then fell.
+  A baseline, not a tuned competition policy; held-out step-0 action error 0.041 (v4 0.041, v2 0.043, predict-the-mean 0.177).
 
 Deadline: **2026-12-30 12:00 Singapore time** · max 5 submissions · official repo:
 https://github.com/rocochallenge/ecm2027_sim_track (pinned commit in `.env.example`).

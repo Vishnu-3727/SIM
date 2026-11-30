@@ -51,8 +51,10 @@ class LearnedPolicy:
             pred = self.model(fp, lh, rh, state, aug=False)
             act = (pred[:, 0, :] * self.act_std[0, 0] + self.act_mean[0, 0]).numpy()
         act = np.nan_to_num(act, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32, copy=False)
-        act[:, 0:3] = np.clip(act[:, 0:3], -2.0, 2.0)
-        act[:, 7:10] = np.clip(act[:, 7:10], -2.0, 2.0)
+        # Arm targets limited to the box all 373 demos stayed in (min/max of action_full, +-5 cm): run 4 fell after a burst
+        # sent both arms to x=-0.3 (behind the robot), which no demo ever did.
+        act[:, 0:3] = np.clip(act[:, 0:3], [-0.22, -0.18, -0.20], [1.10, 0.82, 2.15])
+        act[:, 7:10] = np.clip(act[:, 7:10], [-0.10, -0.82, 0.71], [1.28, 0.48, 1.88])
         for s in (slice(3, 7), slice(10, 14)):
             q = act[:, s]
             norm = np.linalg.norm(q, axis=1, keepdims=True)
