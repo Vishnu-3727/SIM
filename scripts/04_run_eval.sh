@@ -6,7 +6,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 [ -f "$ROOT/.env" ] && set -a && . "$ROOT/.env" && set +a
 : "${EVAL_IMAGE:=robofinals:ecm2027-chamber-service-1fd0e3ea9}"
-: "${POLICY_IMAGE:=ecm27-bc:v5}"
+: "${POLICY_IMAGE:=ecm27-bc:v11}"
 : "${DOCKER_NET:=ecm-net}"
 : "${EVAL_PORT:=50000}"
 : "${EVAL_CPUSET=0-7}"            # no colon: an explicit empty value disables pinning (.env.example)
@@ -87,7 +87,7 @@ ok "Preflight passed (layout: $LAYOUT)"
 # 2. Network, workspace, X11
 $DRY_RUN || docker network inspect "$DOCKER_NET" >/dev/null 2>&1 || run_docker network create "$DOCKER_NET"
 $DRY_RUN && run_docker network create "$DOCKER_NET"
-$DRY_RUN || mkdir -p "$WORKDIR/eval_result"
+$DRY_RUN || mkdir -p "$WORKDIR/eval_result/policy_logs"   # policy_logs: ECM27_LOG_OBS=/logs/<file> writes there
 if ! $HEADLESS; then
   warn "Running 'xhost +local:docker' so local containers can use the X server (reverted on exit)"
   $DRY_RUN || { xhost +local:docker >/dev/null && XHOST_SET=true; }
@@ -188,9 +188,9 @@ POLICY_ENV=(-e "ECM27_EVAL_ENDPOINT=ecm-simulator:$EVAL_PORT")
 # Forward the policy knobs (ECM27_WHEEL_DEADBAND, ECM27_TEMPORAL_ENSEMBLE, ECM27_TE_M, ...) set on the host.
 while IFS='=' read -r name _; do
   [ "$name" != ECM27_EVAL_ENDPOINT ] && POLICY_ENV+=(-e "$name")
-done < <(env | grep -E '^ECM27_[A-Z_]+=' || true)
+done < <(env | grep -E '^ECM27_[A-Z0-9_]+=' || true)
 if $DRY_RUN; then
-  run_docker run --name ecm-policy --network "$DOCKER_NET" "${POLICY_ENV[@]}" "$POLICY_IMAGE"
+  run_docker run --name ecm-policy --network "$DOCKER_NET" "${POLICY_ENV[@]}" -v "$WORKDIR/eval_result/policy_logs:/logs" "$POLICY_IMAGE"
 else
-  docker run --name ecm-policy --network "$DOCKER_NET" "${POLICY_ENV[@]}" "$POLICY_IMAGE" 2>&1 | tee "$WORKDIR/eval_result/policy.log"
+  docker run --name ecm-policy --network "$DOCKER_NET" "${POLICY_ENV[@]}" -v "$WORKDIR/eval_result/policy_logs:/logs" "$POLICY_IMAGE" 2>&1 | tee "$WORKDIR/eval_result/policy.log"
 fi

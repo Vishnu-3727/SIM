@@ -7,6 +7,7 @@ Follow the steps **in order**. Each step says what to type, what you should see,
 - **You need:** your `sudo` password, a stable internet connection, and about 100 GB of free disk.
 - **Typing commands:** open a terminal with `Ctrl+Alt+T`. Paste with `Ctrl+Shift+V`. Lines starting with `#` are comments — don't type them.
 - **Safe to re-run:** every script in `scripts/` can be run again; it skips what's already done.
+- **Shortcut:** `./setup.sh` runs steps 1.3, 2, 4, 5 and 6 below in one go (after step 3, the driver). Use the steps below when it stops with an error.
 - **When stuck:** copy the full terminal output and send it to Vishnu. Don't "fix" it by skipping checks.
 
 ---
@@ -17,7 +18,7 @@ Run these one by one and compare with the "need" column:
 
 | Check | Command | Need |
 |---|---|---|
-| Ubuntu version | `lsb_release -ds` | Ubuntu 22.04 or 24.04 (64-bit). Windows/macOS/WSL2 will **not** work. |
+| Ubuntu version | `lsb_release -ds` | Ubuntu 22.04 or 24.04 (64-bit), the only Linux versions Isaac Sim 6.0.1 officially supports. Other distros: see "Which Linux?" in the README. Windows/macOS/WSL2 will **not** work. |
 | NVIDIA GPU present | `lspci \| grep -i nvidia` | A line mentioning an NVIDIA GPU. RTX 4080-class with **16 GB VRAM** or more. |
 | RAM | `free -g` | `Mem: total` ≥ 31 (32 GB). 64 GB is better. |
 | CPU cores | `nproc` | 8 or more. |
@@ -187,11 +188,11 @@ and put it in `.env` as `HF_TOKEN=hf_...`. Never share or commit that token.
 ./scripts/03_build_policy_image.sh
 ```
 What happens: clones the official competition repo (pinned version) into `WORKDIR/ecm2027_sim_track`, builds the Docker
-image `ecm27-bc:v5` (~1.7 GB, downloads Python packages), then runs an **offline** test of it. It must end with:
+image `ecm27-bc:v11` (~1.7 GB, downloads Python packages), then runs an **offline** test of it. It must end with:
 ```
 [ OK ] Offline smoke test passed
 ```
-Check: `docker images` now also lists `ecm27-bc   v3`.
+Check: `docker images` now also lists `ecm27-bc   v11`.
 
 ---
 
@@ -241,7 +242,7 @@ The old copy in `/var/lib/docker` still uses space on `/`. Leave it until a full
 ## Freeing space afterwards
 ```bash
 docker images                           # see what's using space
-docker image rm ecm27-bc:v5             # remove our policy image (rebuild any time with step 6)
+docker image rm ecm27-bc:v11             # remove our policy image (rebuild any time with step 6)
 docker image rm robofinals:ecm2027-chamber-service-1fd0e3ea9   # removes the 53 GB simulator (re-load needs step 5)
 docker system prune                     # removes stopped containers and build cache (asks first)
 rm -rf ~/sim-work/hf                    # the 15 GB download, once the image is loaded

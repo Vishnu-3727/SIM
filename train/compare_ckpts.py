@@ -73,7 +73,7 @@ def eval_ckpt(ckpt, fp, lh, rh, st, ep_start, stride: int, tg, bs: int, dev: tor
     horizon = int(ckpt["horizon"])
     hist_sec = ckpt.get("hist_sec", [])
     ks = [max(1, round(s * 30 / stride)) for s in hist_sec]
-    model = BCPolicy(horizon, hist=len(hist_sec), grip_bce=ckpt.get("grip_bce", False)).to(dev)
+    model = BCPolicy(horizon, hist=len(hist_sec), grip_bce=ckpt.get("grip_bce", False), pool=ckpt.get("pool", "mean")).to(dev)
     model.load_state_dict(ckpt["state_dict"])
     model.eval()
     stats = ckpt["stats"]

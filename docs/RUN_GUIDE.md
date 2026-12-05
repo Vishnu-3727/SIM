@@ -70,13 +70,13 @@ work (raise it) or the robot refusing to drive to the table (lower it). Report w
 python3 -m venv .venv && . .venv/bin/activate
 pip install grpcio==1.85.3 protobuf==7.36.2 numpy==2.3.1
 ECM_REPO=~/sim-work/ecm2027_sim_track python tools/mock_eval.py   # = $WORKDIR from .env --port 50000 --envs 4 &
-docker run --rm --network host -e ECM27_EVAL_ENDPOINT=127.0.0.1:50000 ecm27-bc:v5
+docker run --rm --network host -e ECM27_EVAL_ENDPOINT=127.0.0.1:50000 ecm27-bc:v11
 ```
 The mock sends correctly shaped random observations and validates every action (size, finite, quaternion, range). It ends with
 `PASS`/`FAIL`. It proves the *interface*, not that the policy is any good.
 
 ## 5. Replace the policy / train more
-- New weights: put `model.pt` in `policy/`, bump `POLICY_IMAGE` in `.env` (e.g. `ecm27-bc:v6`), run `03`, then `04`.
+- New weights: put `model.pt` in `policy/`, bump `POLICY_IMAGE` in `.env` (e.g. `ecm27-bc:v12`), run `03`, then `04`.
 - New architecture: keep `policy_bc.py`'s main loop unchanged; change `bc_model.py` + `LearnedPolicy`. Always output the **20-dim legacy
   action** if trained on this dataset (never truncate to 19).
 - Training data (Hugging Face, 2.17 TB total, ~520 GB are duplicate copies): cut into chunks of <= 95 GB.
